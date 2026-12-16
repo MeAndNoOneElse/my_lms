@@ -1,0 +1,91 @@
+name: CD
+
+# Публикация образов в GHCR — при каждом push в main.
+# Деплой на сервер — только вручную (workflow_dispatch) и только если
+# настроены secrets DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY / DEPLOY_PATH.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      confirm_deploy:
+        description: "Подтверждаю деплой на сервер (нужны DEPLOY_* secrets)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-images:
+    name: Publish Docker images to GHCR
+    # Только main: ручной запуск с другой ветки образы не публикует и latest не перезаписывает.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lowercase image names
+        run: |
+          echo "BACKEND_IMAGE=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/my_lms-backend" >> "$GITHUB_ENV"
+          echo "FRONTEND_IMAGE=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/my_lms-frontend" >> "$GITHUB_ENV"
+      - name: Build and push backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ env.BACKEND_IMAGE }}:latest
+            ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+      - name: Build and push frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ${{ env.FRONTEND_IMAGE }}:latest
+            ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+
+  deploy:
+    name: Deploy to server (manual)
+    needs: [publish-images]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_deploy && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          envs: GHCR_READ_TOKEN
+          script: |
+            set -e
+            cd "${{ secrets.DEPLOY_PATH }}"
+            if [ -d .git ]; then git pull --ff-only; fi
+            if [ -n "$GHCR_READ_TOKEN" ]; then
+              echo "$GHCR_READ_TOKEN" | docker login ghcr.io -u MeAndNoOneElse --password-stdin
+            fi
+            # Тянем образы именно этого запуска (по SHA), а не мутабельный latest,
+            # и помечаем их именами из docker-compose.yml
+            docker pull ghcr.io/meandnooneelse/my_lms-backend:${{ github.sha }}
+            docker pull ghcr.io/meandnooneelse/my_lms-frontend:${{ github.sha }}
+            docker tag ghcr.io/meandnooneelse/my_lms-backend:${{ github.sha }} ghcr.io/meandnooneelse/my_lms-backend:latest
+            docker tag ghcr.io/meandnooneelse/my_lms-frontend:${{ github.sha }} ghcr.io/meandnooneelse/my_lms-frontend:latest
+            docker compose up -d --remove-orphans
+            docker image prune -f

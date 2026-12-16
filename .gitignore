@@ -1,0 +1,39 @@
+# Секреты и локальное окружение
+.env
+.env.*
+backend/.env
+!.env.example
+!backend/.env.example
+
+# База данных и загруженные пользователями файлы — никогда не коммитим
+backend/data/
+*.db
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Node / frontend
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+.playwright-mcp/
+
+# IDE и ОС
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Прочее локальное
+*.log
+.tmp/
