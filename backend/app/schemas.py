@@ -98,9 +98,6 @@ class TaskOut(TaskBase):
     is_approved: bool = False
     approvals_count: int = 0
     approvals_needed: int = 1
-    task_file_path: Optional[str] = None
-    criteria_file_path: Optional[str] = None
-    description_file_path: Optional[str] = None
     task_file_name: Optional[str] = None
     criteria_file_name: Optional[str] = None
     description_file_name: Optional[str] = None
@@ -112,6 +109,11 @@ class TaskOut(TaskBase):
     prompt_version_ids: Optional[dict] = None
     subtasks_count: int = 0
     subtasks_done: int = 0
+    dependency_ids: List[int] = []
+    blocked_by_ids: List[int] = []
+    work_status: str = "ready"
+    progress: int = 0
+    can_submit: bool = False
     has_submitted_by_me: bool = False
     approved_by_me: bool = False
     approvers: List[str] = []
@@ -122,6 +124,11 @@ class TaskOut(TaskBase):
     @field_validator('links', mode='before')
     @classmethod
     def _links_none_to_empty(cls, v):
+        return v or []
+
+    @field_validator("dependency_ids", mode="before")
+    @classmethod
+    def _dependency_ids_none_to_empty(cls, v):
         return v or []
 
     model_config = ConfigDict(from_attributes=True)
@@ -583,6 +590,7 @@ class SubtaskCreate(BaseModel):
     title: str
     description: str
     criteria: str = ""
+    dependency_ids: List[int] = []
 
 
 class SubtasksCreate(BaseModel):

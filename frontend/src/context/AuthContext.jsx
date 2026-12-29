@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react'
 import { getToken, setToken, clearToken } from '../services/tokenStorage'
+import { forgetKnowledgeDraft } from '../services/knowledgeDraft'
 
 const AuthContext = createContext(null)
 
@@ -55,6 +56,7 @@ export function AuthProvider({ children }) {
   }, [refreshUser])
 
   const login = (token) => {
+    forgetKnowledgeDraft()
     setToken(token)
     const username = usernameFromToken(token)
     if (username) setUser({ username })
@@ -64,6 +66,7 @@ export function AuthProvider({ children }) {
   }
 
   const logout = () => {
+    forgetKnowledgeDraft()
     clearToken()
     setUser(null)
   }

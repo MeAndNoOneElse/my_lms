@@ -1,4 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { lazy, Suspense } from 'react'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import Layout from './components/Layout'
 import Login from './pages/Login'
@@ -27,6 +28,16 @@ import Groups from './pages/Groups'
 import Quests from './pages/Quests'
 import Bets from './pages/Bets'
 import Prompts from './pages/Prompts'
+import { GoogleOAuthCallback } from './components/GoogleConnect'
+const StudyWeek = lazy(() => import('./pages/StudyWeek'))
+const ProjectList = lazy(() => import('./pages/Projects').then((m) => ({ default: m.ProjectList })))
+const NewProject = lazy(() => import('./pages/Projects').then((m) => ({ default: m.NewProject })))
+const ProjectDetail = lazy(() => import('./pages/Projects').then((m) => ({ default: m.ProjectDetail })))
+const Activity = lazy(() => import('./pages/Activity'))
+const KnowledgeIndex = lazy(() => import('./pages/Knowledge').then((m) => ({ default: m.KnowledgeIndex })))
+const KnowledgeDetail = lazy(() => import('./pages/Knowledge').then((m) => ({ default: m.KnowledgeDetail })))
+const StudyChat = lazy(() => import('./pages/StudyChat'))
+const Itmo = lazy(() => import('./pages/Itmo'))
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth()
@@ -39,9 +50,11 @@ function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <Suspense fallback={<p role="status" className="p-5">Загрузка страницы…</p>}>
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
+          <Route path="/google/oauth/callback" element={<GoogleOAuthCallback />} />
           <Route
             element={
               <ProtectedRoute>
@@ -50,8 +63,18 @@ function App() {
             }
           >
             <Route path="/" element={<TasksPage />} />
+            <Route path="/week" element={<StudyWeek />} />
             <Route path="/tasks/create" element={<TaskCreate />} />
             <Route path="/tasks/:id" element={<TaskDetail />} />
+            <Route path="/projects" element={<ProjectList />} />
+            <Route path="/projects/new" element={<NewProject />} />
+            <Route path="/projects/:id" element={<ProjectDetail />} />
+            <Route path="/activity" element={<Activity />} />
+            <Route path="/knowledge" element={<KnowledgeIndex />} />
+            <Route path="/knowledge/new" element={<KnowledgeDetail create />} />
+            <Route path="/knowledge/:id" element={<KnowledgeDetail />} />
+            <Route path="/study-chat" element={<StudyChat />} />
+            <Route path="/itmo" element={<Itmo />} />
             <Route path="/submission/:id" element={<Submission />} />
             <Route path="/rating" element={<Rating />} />
             <Route path="/shop" element={<Shop />} />
@@ -75,6 +98,7 @@ function App() {
             <Route path="/prompts" element={<Prompts />} />
           </Route>
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   )

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import API from '../services/api'
+import { checkDeadline, deadlineHint, formError, taskStatuses } from '../services/formErrors'
 import { useAuth } from '../context/AuthContext'
 import {
   FileText, Clock, Users, ArrowLeft, Edit2, CheckCircle, Download,
@@ -124,6 +125,8 @@ export default function TaskDetail() {
   const [editFiles, setEditFiles] = useState({ task_file: null, criteria_file: null, description_file: null })
   const [saving, setSaving] = useState(false)
   const [subtasks, setSubtasks] = useState([])
+  const [siblings, setSiblings] = useState([])
+  const [addingSubtasks, setAddingSubtasks] = useState(false)
   const [revisions, setRevisions] = useState([])
   const [openRevisionId, setOpenRevisionId] = useState(null)
   const [decomposeDraft, setDecomposeDraft] = useState(null)
@@ -131,6 +134,8 @@ export default function TaskDetail() {
   const [decomposing, setDecomposing] = useState(false)
 
   useEffect(() => {
+    setLoading(true); setTask(null); setError(''); setEditing(false); setTab('task')
+    setSubtasks([]); setSiblings([]); setDecomposeDraft(null); setDecomposeError('')
     loadTask()
   }, [id])
 
@@ -145,9 +150,10 @@ export default function TaskDetail() {
         setSubmissions([])
       }
       try {
-        const all = await API.get('/tasks/')
-        setSubtasks((all.data || []).filter((t) => String(t.parent_task_id) === String(id)))
-      } catch (e) { setSubtasks([]) }
+        const { data } = await API.get(`/tasks/${res.data.parent_task_id || id}/subtasks`)
+        setSubtasks(res.data.parent_task_id ? [] : data)
+        setSiblings(res.data.parent_task_id ? data : [])
+      } catch (e) { setSubtasks([]); setSiblings([]); setDecomposeError(formError(e, 'Не удалось загрузить подзадачи')) }
       try {
         const revs = await API.get('/tasks/' + id + '/revisions')
         setRevisions(revs.data || [])
@@ -183,13 +189,21 @@ export default function TaskDetail() {
   }
 
   async function createSubtasksFromDraft() {
+    if (addingSubtasks) return
     setDecomposeError('')
+    if (!decomposeDraft.length || decomposeDraft.some((st) => !st.title.trim() || !st.description.trim())) {
+      setDecomposeError('Введите название и описание каждой подзадачи.')
+      return
+    }
+    setAddingSubtasks(true)
     try {
       await API.post('/tasks/' + id + '/subtasks', { subtasks: decomposeDraft })
       setDecomposeDraft(null)
       await loadTask()
     } catch (err) {
-      setDecomposeError(err.response?.data?.detail || 'Не удалось создать подзадачи')
+      setDecomposeError(formError(err, 'Не удалось создать подзадачи'))
+    } finally {
+      setAddingSubtasks(false)
     }
   }
 
@@ -228,6 +242,7 @@ export default function TaskDetail() {
       title: task.title || '',
       description: task.description || '',
       criteria: task.criteria || '',
+      dependency_ids: task.dependency_ids || [],
       deadline: task.deadline ? task.deadline.slice(0, 16) : '',
       visibility: task.group_id ? 'group' : (task.visibility || 'personal'),
       group_id: task.group_id ? String(task.group_id) : '',
@@ -245,6 +260,15 @@ export default function TaskDetail() {
 
   async function saveEdit(e) {
     e.preventDefault()
+    if (saving) return
+    if (!checkDeadline(e.currentTarget.elements.namedItem('deadline'))) {
+      setError(deadlineHint)
+      return
+    }
+    if (!editForm.title.trim() || !editForm.description.trim() && !editFiles.description_file && !task.description_file_name) {
+      setError('Укажите название и описание (или загрузите файл с описанием).')
+      return
+    }
     setSaving(true)
     setError('')
     try {
@@ -258,6 +282,7 @@ export default function TaskDetail() {
       formData.append('subject_id', editForm.subject_id || '')
       formData.append('direction_id', editForm.direction_id || '')
       formData.append('task_type', editForm.task_type || 'normal')
+      if (task.parent_task_id) formData.append('dependency_ids_json', JSON.stringify(editForm.dependency_ids))
       formData.append('links_json', JSON.stringify((editForm.links || []).filter((l) => l.url.trim())))
       // Оценки объёма/сложности отправляем, только если пользователь их изменил вручную;
       // иначе бэкенд пересчитает их через LLM по обновлённым данным
@@ -273,8 +298,7 @@ export default function TaskDetail() {
       setEditing(false)
       await loadTask()
     } catch (err) {
-      const detail = err.response?.data?.detail
-      setError(Array.isArray(detail) ? detail.map((d) => d.msg).join('; ') : (detail || 'Ошибка сохранения задачи'))
+      setError(formError(err, 'Ошибка сохранения задачи'))
     } finally {
       setSaving(false)
     }
@@ -301,21 +325,14 @@ export default function TaskDetail() {
   const isApproved = task.is_approved === true
   const isLocked = task.is_locked === true
 
-  let statusLabel = 'Не одобрено'
-  let statusCls = 'bg-yellow-100 text-yellow-700'
-  if (solvedByMe) {
-    statusLabel = 'Уже решено'
-    statusCls = 'bg-gray-100 text-gray-700'
-  } else if (isApproved) {
-    statusLabel = 'Можно решить'
-    statusCls = 'bg-green-100 text-green-700'
-  }
+  const [statusLabel, statusCls] = taskStatuses[task.work_status] || taskStatuses.approval
+  const scopeLocked = !!(task.parent_task_id || task.subtasks_count)
 
   const files = [
-    { kind: 'task', label: 'Файл с заданием', name: task.task_file_name, path: task.task_file_path },
-    { kind: 'criteria', label: 'Файл с критериями', name: task.criteria_file_name, path: task.criteria_file_path },
-    { kind: 'description', label: 'Файл с описанием', name: task.description_file_name, path: task.description_file_path },
-  ].filter((f) => f.path)
+    { kind: 'task', label: 'Файл с заданием', name: task.task_file_name },
+    { kind: 'criteria', label: 'Файл с критериями', name: task.criteria_file_name },
+    { kind: 'description', label: 'Файл с описанием', name: task.description_file_name },
+  ].filter((f) => f.name)
 
   const inputClass = 'w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none'
   const fileClass = 'block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100'
@@ -341,18 +358,18 @@ export default function TaskDetail() {
         </div>
       </div>
 
-      {error && <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded text-red-700 text-sm">{error}</div>}
+      {error && <div role="alert" className="mb-4 p-3 bg-red-50 border border-red-200 rounded text-red-700 text-sm">{error}</div>}
 
-      <div className="bg-white border border-gray-200 rounded-lg p-6">
-        <div className="flex justify-between items-start gap-4 mb-4">
+      <div className="bg-white border border-gray-200 rounded-xl p-4 sm:p-5">
+        <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
           <div className="min-w-0">
-            <h1 className="text-2xl font-bold text-gray-800">{task.title}</h1>
-            <p className="text-gray-600 text-sm mt-1">{task.description || 'Без описания'}</p>
+            <h1 className="break-words text-2xl font-bold text-gray-800">{task.title}</h1>
+            <p className="break-words whitespace-pre-wrap text-gray-600 text-sm mt-1">{task.description || 'Без описания'}</p>
           </div>
           <span className={'text-xs font-medium px-2 py-1 rounded whitespace-nowrap ' + statusCls}>{statusLabel}</span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6 text-sm">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2 mb-5 text-sm">
           <div className="bg-gray-50 p-3 rounded-lg flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-gray-500" />
             <span className="text-gray-500">Предмет:</span><span className="font-medium text-gray-800">{task.subject_name || '—'}</span>
@@ -402,7 +419,11 @@ export default function TaskDetail() {
 
         {/* Одна кнопка: Одобрить / Сдать отчёт / Уже решено */}
         <div className="mb-6">
-          {solvedByMe ? (
+          {task.subtasks_count ? (
+            <p className="text-sm text-gray-600">Результат складывается из подзадач. Отдельный отчёт по родителю не нужен.</p>
+          ) : task.blocked_by_ids?.length ? (
+            <p className="text-sm text-orange-800">Сдача откроется после завершения зависимостей.</p>
+          ) : solvedByMe ? (
             <button disabled className="w-full bg-gray-400 text-white py-3 rounded-md flex items-center justify-center gap-2 font-medium cursor-not-allowed">
               <XCircle className="w-4 h-4" /> Уже решено вами
             </button>
@@ -426,14 +447,14 @@ export default function TaskDetail() {
                 {task.approved_by_me ? ' Вы уже одобрили эту задачу.' : ''}
               </p>
             </>
-          ) : (
+          ) : task.can_submit ? (
             <Link
               to={'/submission/new?task=' + task.id}
               className="w-full bg-green-600 text-white py-3 rounded-md hover:bg-green-700 transition flex items-center justify-center gap-2 font-medium"
             >
               <FileText className="w-4 h-4" /> Сдать отчёт
             </Link>
-          )}
+          ) : <p className="text-sm text-gray-600">Для вас доступен только просмотр.</p>}
           {isLocked && !solvedByMe && (
             <p className="text-xs text-gray-500 mt-2 flex items-center gap-1">
               <Lock className="w-3 h-3" /> Задача зафиксирована после первой сдачи (редактирование недоступно), но отчёт по ней ещё можно сдать.
@@ -441,14 +462,21 @@ export default function TaskDetail() {
           )}
         </div>
 
-        {(task.is_team || subtasks.length > 0 || task.parent_task_id) && (
+        {(isAuthor || task.is_team || task.subtasks_count > 0 || task.parent_task_id) && (
           <div className="bg-white border border-purple-200 rounded-lg p-5 mb-6">
-            <h3 className="font-bold text-gray-800 mb-1">👥 Командная задача</h3>
+            <h3 className="font-bold text-gray-800 mb-1">{task.parent_task_id ? 'Место в плане' : 'Подзадачи'}</h3>
             {task.parent_task_id ? (
-              <p className="text-sm text-gray-600">Это подзадача командной задачи. Родительская задача: <Link to={'/tasks/' + task.parent_task_id} className="text-blue-600 hover:underline">открыть</Link>. Командный бонус начисляется, когда все подзадачи зачтены.</p>
+              <div className="space-y-2 text-sm text-gray-600">
+                <Link to={'/tasks/' + task.parent_task_id} className="text-blue-700 hover:underline">← Родительская задача</Link>
+                {!!task.dependency_ids?.length && <ul>{task.dependency_ids.map((dep) => <li key={dep}>
+                  Зависимость: <Link className="text-blue-700 hover:underline" to={'/tasks/' + dep}>{siblings.find((s) => s.id === dep)?.title || `Задача №${dep}`}</Link>
+                  {' · '}{task.blocked_by_ids.includes(dep) ? 'не завершена' : 'готова'}
+                </li>)}</ul>}
+              </div>
             ) : (
               <>
-                <p className="text-sm text-gray-600 mb-2">Готово подзадач: {task.subtasks_done}/{task.subtasks_count}. Сдаётся каждая подзадача отдельно; когда все зачтены — командный бонус каждому участнику.</p>
+                <p className="text-sm text-gray-600 mb-2">Готово подзадач: {task.subtasks_done}/{task.subtasks_count}.{task.is_team ? ' Если все зачтены, начисляется командный бонус.' : ''}</p>
+                {!!task.subtasks_count && <progress aria-label="Прогресс подзадач" className="w-full h-2 mb-2 accent-purple-700" max="100" value={task.progress} />}
                 {task.d !== null && task.d !== undefined && task.d >= 7 && subtasks.length === 0 && (
                   <p className="text-xs text-purple-700 bg-purple-50 border border-purple-200 rounded p-2 mb-2">Задача большая (D={task.d}) — LLM может предложить разбить её на подзадачи для команды.</p>
                 )}
@@ -457,34 +485,47 @@ export default function TaskDetail() {
                     {subtasks.map((st) => (
                       <div key={st.id} className="flex items-center justify-between bg-gray-50 border border-gray-200 rounded px-3 py-2">
                         <Link to={'/tasks/' + st.id} className="text-blue-600 hover:underline text-sm font-medium">{st.title}</Link>
-                        <span className="text-xs text-gray-500">{st.has_submitted_by_me ? 'Вы сдали' : st.is_approved ? 'можно сдавать' : 'не одобрена'}</span>
+                        <span className="text-xs text-gray-600">{taskStatuses[st.work_status]?.[0]}</span>
                       </div>
                     ))}
                   </div>
                 ) : <p className="text-sm text-gray-500 mb-3">Подзадач пока нет.</p>}
-                {isAuthor && !task.is_locked && subtasks.length === 0 && !decomposeDraft && (
+                {isAuthor && !task.is_locked && !decomposeDraft && (
+                  <div className="flex flex-wrap gap-2">
+                    <button onClick={() => setDecomposeDraft([{ title: '', description: '', criteria: '', dependency_ids: [] }])} className="text-sm bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">Добавить подзадачу</button>
+                    {subtasks.length === 0 && task.is_team && (
                   <button onClick={proposeDecompose} disabled={decomposing} className="text-sm bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700 disabled:opacity-60">
                     {decomposing ? 'LLM предлагает подзадачи…' : '🤖 Разбить на подзадачи (LLM предложит, поля заполнятся сами)'}
                   </button>
+                    )}
+                  </div>
                 )}
                 {decomposeDraft && (
                   <div className="space-y-3 mt-3">
-                    <p className="text-sm text-gray-600">LLM предложила подзадачи — поправьте при необходимости и создайте:</p>
+                    <p className="text-sm text-gray-600">Дедлайн и область видимости наследуются от родительской задачи.</p>
                     {decomposeDraft.map((st, idx) => (
                       <div key={idx} className="border border-gray-200 rounded p-3 space-y-2 bg-gray-50">
                         <input value={st.title} onChange={(e) => setDecomposeDraft(decomposeDraft.map((x, i) => i === idx ? { ...x, title: e.target.value } : x))} className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm" placeholder="Название подзадачи" />
                         <textarea rows={2} value={st.description} onChange={(e) => setDecomposeDraft(decomposeDraft.map((x, i) => i === idx ? { ...x, description: e.target.value } : x))} className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm" placeholder="Описание подзадачи" />
                         <textarea rows={2} value={st.criteria} onChange={(e) => setDecomposeDraft(decomposeDraft.map((x, i) => i === idx ? { ...x, criteria: e.target.value } : x))} className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm" placeholder="Критерии подзадачи" />
+                        {!!subtasks.length && <fieldset className="space-y-1">
+                          <legend className="text-sm font-medium">Зависимости</legend>
+                          {subtasks.map((child) => <label key={child.id} className="flex items-center gap-2 text-sm">
+                            <input type="checkbox" checked={(st.dependency_ids || []).includes(child.id)} onChange={(e) => setDecomposeDraft(decomposeDraft.map((x, i) => i !== idx ? x : {
+                              ...x, dependency_ids: e.target.checked ? [...(x.dependency_ids || []), child.id] : (x.dependency_ids || []).filter((v) => v !== child.id),
+                            }))} />{child.title}
+                          </label>)}
+                        </fieldset>}
                         <button onClick={() => setDecomposeDraft(decomposeDraft.filter((_, i) => i !== idx))} className="text-xs text-red-500 hover:underline">Удалить подзадачу</button>
                       </div>
                     ))}
                     <div className="flex gap-2">
-                      <button onClick={createSubtasksFromDraft} className="text-sm bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700">Создать подзадачи</button>
+                      <button onClick={createSubtasksFromDraft} disabled={addingSubtasks} className="text-sm bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700 disabled:opacity-50">Создать подзадачи</button>
                       <button onClick={() => setDecomposeDraft(null)} className="text-sm bg-gray-100 border border-gray-200 px-4 py-2 rounded hover:bg-gray-200">Отмена</button>
                     </div>
                   </div>
                 )}
-                {decomposeError && <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded text-red-700 text-sm">{decomposeError}</div>}
+                {decomposeError && <div role="alert" className="mt-3 p-3 bg-red-50 border border-red-200 rounded text-red-700 text-sm">{decomposeError}</div>}
               </>
             )}
           </div>
@@ -523,19 +564,19 @@ export default function TaskDetail() {
                 </p>
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Название</label>
-                  <input required className={inputClass} value={editForm.title} onChange={(e) => setEditForm({ ...editForm, title: e.target.value })} />
+                  <input required maxLength={200} className={inputClass} value={editForm.title} onChange={(e) => setEditForm({ ...editForm, title: e.target.value })} />
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Предмет</label>
-                    <select required className={inputClass} value={editForm.subject_id} onChange={(e) => setEditForm({ ...editForm, subject_id: e.target.value })}>
+                    <select className={inputClass} value={editForm.subject_id} onChange={(e) => setEditForm({ ...editForm, subject_id: e.target.value })}>
                       <option value="">Выберите предмет</option>
                       {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                     </select>
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Направление</label>
-                    <select required className={inputClass} value={editForm.direction_id} onChange={(e) => setEditForm({ ...editForm, direction_id: e.target.value })}>
+                    <select className={inputClass} value={editForm.direction_id} onChange={(e) => setEditForm({ ...editForm, direction_id: e.target.value })}>
                       <option value="">Выберите направление</option>
                       {directions.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                     </select>
@@ -549,6 +590,18 @@ export default function TaskDetail() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">Критерии оценивания</label>
                   <textarea rows={3} className={inputClass} value={editForm.criteria} onChange={(e) => setEditForm({ ...editForm, criteria: e.target.value })} />
                 </div>
+                {!!task.parent_task_id && siblings.some((s) => s.id < task.id) && (
+                  <fieldset className="space-y-1">
+                    <legend className="text-sm font-medium">Зависимости от более ранних подзадач</legend>
+                    {siblings.filter((s) => s.id < task.id).map((s) => (
+                      <label key={s.id} className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" checked={editForm.dependency_ids.includes(s.id)} onChange={(e) => setEditForm({
+                          ...editForm, dependency_ids: e.target.checked ? [...editForm.dependency_ids, s.id] : editForm.dependency_ids.filter((v) => v !== s.id),
+                        })} />{s.title}
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Тип задачи</label>
                   <select className={inputClass} value={editForm.task_type || 'normal'} onChange={(e) => setEditForm({ ...editForm, task_type: e.target.value })}>
@@ -561,13 +614,13 @@ export default function TaskDetail() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Область видимости</label>
-                    <select className={inputClass} value={editForm.visibility} onChange={(e) => setEditForm({ ...editForm, visibility: e.target.value })}>
+                    <select disabled={scopeLocked} className={inputClass} value={editForm.visibility} onChange={(e) => setEditForm({ ...editForm, visibility: e.target.value, group_id: e.target.value === 'group' ? editForm.group_id : '' })}>
                       <option value="personal">Личная (только для автора)</option>
                       <option value="public">Общая (для всех участников)</option>
                       <option value="group">Группа (только участники группы)</option>
                     </select>
                     {editForm.visibility === 'group' && (
-                      <select className={inputClass + ' mt-2'} value={editForm.group_id || ''} onChange={(e) => setEditForm({ ...editForm, group_id: e.target.value })} data-testid="edit-group-select">
+                      <select disabled={scopeLocked} className={inputClass + ' mt-2'} value={editForm.group_id || ''} onChange={(e) => setEditForm({ ...editForm, group_id: e.target.value })} data-testid="edit-group-select">
                         <option value="">Выберите группу…</option>
                         {editGroups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
                       </select>
@@ -575,7 +628,7 @@ export default function TaskDetail() {
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Дедлайн (обязательно, с точностью до получаса)</label>
-                    <input type="datetime-local" required step="1800" className={inputClass} value={editForm.deadline} onChange={(e) => setEditForm({ ...editForm, deadline: e.target.value })} />
+                    <input name="deadline" type="datetime-local" required step="1800" className={inputClass} value={editForm.deadline} onChange={(e) => { checkDeadline(e.target); setEditForm({ ...editForm, deadline: e.target.value }); if (e.target.validationMessage) setError(deadlineHint) }} />
                   </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -680,19 +733,19 @@ export default function TaskDetail() {
               <div className="mb-6">
                 <h3 className="text-sm font-semibold text-gray-700 mb-3">Ссылки</h3>
                 <div className="space-y-2">
-                  {task.links.map((link, idx) => (
-                    <div key={idx} className="flex items-center justify-between bg-gray-50 border border-gray-200 rounded-lg px-4 py-3">
-                      <a
-                        href={link.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-w-0"
-                      >
-                        <span className="block text-sm font-medium text-blue-600 hover:underline truncate">{link.title || link.url}</span>
-                        <span className="block text-xs text-gray-500 truncate">{link.url}</span>
-                      </a>
+                  {task.links.map((link, idx) => {
+                    const chatPrefix = `${window.location.origin}/study-chat?`
+                    const internal = link.url.startsWith(chatPrefix)
+                    const title = <span className="block text-sm font-medium text-blue-600 hover:underline truncate">{link.title || link.url}</span>
+                    return <div key={idx} className="flex items-center justify-between bg-gray-50 border border-gray-200 rounded-lg px-4 py-3">
+                      {internal ? <Link to={link.url.slice(window.location.origin.length)} className="min-w-0">{title}</Link> : (
+                        <a href={link.url} target="_blank" rel="noopener noreferrer" className="min-w-0">
+                          {title}
+                          <span className="block text-xs text-gray-500 truncate">{link.url}</span>
+                        </a>
+                      )}
                     </div>
-                  ))}
+                  })}
                 </div>
               </div>
             )}

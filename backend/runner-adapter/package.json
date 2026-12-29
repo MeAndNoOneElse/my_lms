@@ -1,0 +1,12 @@
+{
+  "name": "lms-opencode-test-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "dependencies": {
+    "@opencode/sdk": "2.6.7",
+    "@oven/bun-linux-x64": "1.5.0"
+  }
+}

@@ -1,12 +1,14 @@
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session, joinedload
 from typing import List, Optional
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+from math import isfinite
+from urllib.parse import urlsplit
 
-from app.database import get_db
+from app.database import get_db, begin_serialized_write
 from app.auth import get_current_user
 from app.crud import (
     get_tasks, get_task, create_task, update_task, delete_task,
@@ -14,13 +16,33 @@ from app.crud import (
     get_user_submissions, create_deadline_extension,
     get_user_deadline_extensions_count, get_past_tasks_for_calibration,
     user_can_view_task, is_group_member, get_prompt_text, latest_approved_prompt,
-    record_task_revision, get_task_revisions,
+    record_task_revision, get_task_revisions, completed_task_ids,
 )
 from app.storage import save_file, delete_submission_files
 from app.llm import determine_task_complexity, decompose_task_with_llm
 from app import schemas, models
+from app.api.study_chat import MAX_TELEGRAM_ID, Source, StudyChat, StudyChatMessage
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
+TASK_TYPES = ("normal", "simple", "defense", "live_check")
+
+
+def _validate_content(title, description, description_file=None):
+    if not title.strip() or len(title.strip()) > 200:
+        raise HTTPException(400, "Название должно содержать от 1 до 200 символов")
+    if not description.strip() and not description_file:
+        raise HTTPException(400, "Введите описание или приложите файл с описанием")
+
+
+def _validate_refs(db, subject_id, direction_id):
+    for ref, model, label in ((subject_id, models.Subject, "Предмет"), (direction_id, models.Direction, "Направление")):
+        if ref is not None and not db.get(model, ref):
+            raise HTTPException(400, f"{label}: выбранная запись не найдена")
+
+
+def _validate_files(*files):
+    if sum(f.size or 0 for f in files if f) > 50 * 1024 * 1024:
+        raise HTTPException(400, "Суммарный размер файлов задачи не должен превышать 50 МБ")
 
 
 def _parse_links_json(raw):
@@ -37,13 +59,20 @@ def _parse_links_json(raw):
         raise HTTPException(status_code=400, detail="Максимум 20 ссылок на задачу")
     links = []
     for item in parsed:
-        if not isinstance(item, dict):
-            continue
+        if not isinstance(item, dict) or not all(isinstance(item.get(key, ""), str) for key in ("url", "title")):
+            raise HTTPException(400, "У ссылки должны быть текстовое название и URL")
         url = (item.get("url") or "").strip()
         if not url:
             continue
-        if not (url.startswith("http://") or url.startswith("https://")):
+        if "://" not in url:
             url = "https://" + url
+        try:
+            parsed_url = urlsplit(url)
+            valid = parsed_url.scheme in ("http", "https") and parsed_url.hostname and not parsed_url.username and not any(c.isspace() for c in url)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise HTTPException(400, "Ссылка должна быть HTTP(S)-адресом без логина и пароля")
         links.append({"title": (item.get("title") or "").strip() or url, "url": url})
     return links
 
@@ -86,12 +115,23 @@ def enrich_task(task, db: Session, user_id: int) -> dict:
         grp = db.query(models.Group).filter(models.Group.id == task.group_id).first()
         data["group_name"] = grp.name if grp else None
     children = db.query(models.Task).filter(models.Task.parent_task_id == task.id).all() if task.id else []
+    children = [ch for ch in children if user_can_view_task(db, ch, user_id)]
+    deps = task.dependency_ids or []
+    done = completed_task_ids(db, [task.id, *deps, *(ch.id for ch in children)])
     data["subtasks_count"] = len(children)
-    done_children = 0
-    for ch in children:
-        if db.query(models.Submission).filter(models.Submission.task_id == ch.id, models.Submission.status == models.SubmissionStatus.DONE, models.Submission.final_score > 0).first():
-            done_children += 1
+    done_children = sum(ch.id in done for ch in children)
     data["subtasks_done"] = done_children
+    data["blocked_by_ids"] = [dep for dep in deps if dep not in done]
+    data["progress"] = (100 * done_children // len(children)) if children else 100 * (task.id in done)
+    data["work_status"] = (
+        "done" if data["progress"] == 100 else "in_progress" if children
+        else "blocked" if data["blocked_by_ids"] else "approval" if not task.is_approved
+        else "review" if any(s.status not in (models.SubmissionStatus.DONE, models.SubmissionStatus.ERROR) for s in subs)
+        else "needs_revision" if subs else "ready"
+    )
+    submission_access = (is_group_member(db, task.group_id, user_id) if task.group_id
+                         else task.author_id == user_id or task.visibility == models.TaskVisibility.PUBLIC)
+    data["can_submit"] = not (children or data["blocked_by_ids"]) and task.is_approved and submission_access
     data["prompt_version_ids"] = getattr(task, "prompt_version_ids", None) or {}
     # Эффективная видимость для UI: групповая задача хранится как personal+group_id
     if getattr(task, "group_id", None):
@@ -108,7 +148,8 @@ def list_tasks(db: Session = Depends(get_db), current_user: models.User = Depend
 @router.post("/", response_model=schemas.TaskOut, status_code=status.HTTP_201_CREATED)
 async def create_task_endpoint(
     title: str = Form(...),
-    description: str = Form(...),
+    description: str = Form(""),
+    criteria: str = Form(""),
     criteria_file: UploadFile = File(None),           # файл с критериями
     task_file: UploadFile = File(None),               # файл с заданием/материалами
     description_file: UploadFile = File(None),        # файл с описанием
@@ -121,11 +162,40 @@ async def create_task_endpoint(
     group_id: Optional[int] = Form(None),
     is_team: str = Form(None),  # "true"/"1" — командная задача
     prompt_version_ids_json: Optional[str] = Form(None),  # {"task_creation": id, "submission_check": id, ...}
+    telegram_chat_id: Optional[int] = Form(None, gt=0),
+    telegram_source: Optional[Source] = Form(None),
+    telegram_message_id: Optional[int] = Form(None, gt=0, le=MAX_TELEGRAM_ID),
+    telegram_confirmed: bool = Form(False),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    if task_type not in ("normal", "simple", "defense", "live_check"):
+    if task_type not in TASK_TYPES:
         raise HTTPException(status_code=400, detail="Тип задачи должен быть normal, simple, defense или live_check")
+    _validate_content(title, description, description_file)
+    title = title.strip()
+    if visibility not in ("personal", "public", "group"):
+        raise HTTPException(400, "Выберите область видимости задачи")
+    deadline_dt = _parse_deadline(deadline)
+    links = _parse_links_json(links_json) or []
+    _validate_refs(db, subject_id, direction_id)
+    _validate_files(criteria_file, task_file, description_file)
+    telegram_draft = any(value is not None for value in (telegram_chat_id, telegram_source, telegram_message_id)) or telegram_confirmed
+    if telegram_draft:
+        if not (telegram_chat_id and telegram_source and telegram_confirmed):
+            raise HTTPException(422, "Подтвердите создание задачи из выбранной сводки Telegram")
+        if task_type != "simple" or visibility != "personal" or group_id or is_team or any((criteria_file, task_file, description_file)):
+            raise HTTPException(422, "Из сводки можно создать только личную простую задачу без вложений")
+        chat = db.query(StudyChat).filter_by(id=telegram_chat_id, user_id=current_user.id).one_or_none()
+        if chat is None:
+            raise HTTPException(404, "Источник Telegram не найден")
+        source_messages = db.query(StudyChatMessage.chat_id).filter_by(chat_id=chat.id, source=telegram_source)
+        if telegram_message_id:
+            source_messages = source_messages.filter_by(telegram_message_id=telegram_message_id)
+        if source_messages.first() is None:
+            raise HTTPException(404, "Источник Telegram не найден")
+        source_label = "сообщения бота" if telegram_source == "bot" else "импорт истории"
+        reference = f"сообщение #{telegram_message_id}" if telegram_message_id else "сводка"
+        description = f"{description.strip()}\n\nИсточник: {reference} Telegram · {chat.title} · {source_label}"
     is_team_bool = str(is_team).lower() in ("true", "1", "yes") if is_team else False
     # Групповая задача: видится участникам группы; хранится как personal + group_id
     stored_visibility = visibility
@@ -154,14 +224,15 @@ async def create_task_endpoint(
         raise HTTPException(status_code=400, detail="Максимум 3 файла (задание, критерии, описание)")
 
     # Читаем файл с критериями
-    criteria_text = ""
+    criteria_text = criteria.strip()
     criteria_path = None
     if criteria_file:
         content = await criteria_file.read()
         try:
-            criteria_text = content.decode("utf-8")
+            file_text = content.decode("utf-8")
         except UnicodeDecodeError:
-            criteria_text = f"[бинарный файл, размер {len(content)} байт]"
+            file_text = f"[бинарный файл, размер {len(content)} байт]"
+        criteria_text = "\n\n".join(text for text in (criteria_text, file_text.strip()) if text)
         criteria_path = await save_uploaded_file(criteria_file, content, current_user.id)
 
     # Читаем файл с описанием
@@ -191,32 +262,25 @@ async def create_task_endpoint(
         task_file_path = await save_uploaded_file(task_file, content, current_user.id)
 
     # Определяем сложность D через LLM
-    past_tasks = get_past_tasks_for_calibration(db, limit=10)
-    subject = db.query(models.Subject).filter(models.Subject.id == subject_id).first() if subject_id else None
-    direction = db.query(models.Direction).filter(models.Direction.id == direction_id).first() if direction_id else None
-    complexity_result = await determine_task_complexity(
-        task_description=description_text,
-        criteria=criteria_text,
-        files_content=task_files_content if task_files_content else None,
-        past_tasks=past_tasks,
-        subject_name=subject.name if subject else None,
-        direction_name=direction.name if direction else None,
-        db=db,
-        user_id=current_user.id,
-        prompt_override=get_prompt_text(db, "task_creation", group_id, _explicit_prompt_versions.get("task_creation"))[0] or None,
-    )
-    print(f"DEBUG complexity_result: {complexity_result}", flush=True)
-
+    complexity_result = {}
+    if not telegram_draft:
+        past_tasks = get_past_tasks_for_calibration(db, limit=10)
+        subject = db.query(models.Subject).filter(models.Subject.id == subject_id).first() if subject_id else None
+        direction = db.query(models.Direction).filter(models.Direction.id == direction_id).first() if direction_id else None
+        complexity_result = await determine_task_complexity(
+            task_description=description_text,
+            criteria=criteria_text,
+            files_content=task_files_content if task_files_content else None,
+            past_tasks=past_tasks,
+            subject_name=subject.name if subject else None,
+            direction_name=direction.name if direction else None,
+            db=db,
+            user_id=current_user.id,
+            prompt_override=get_prompt_text(db, "task_creation", group_id, _explicit_prompt_versions.get("task_creation"))[0] or None,
+        )
     d = complexity_result.get("d")
-    complexity_error = complexity_result.get("error")
-    if complexity_error:
+    if complexity_result.get("error"):
         d = None
-        print(f"DEBUG LLM complexity error: {complexity_error}", flush=True)
-    else:
-        print(f"DEBUG LLM determined D={d}", flush=True)
-
-    # Парсим дедлайн (обязателен, точность до получаса)
-    deadline_dt = _parse_deadline(deadline, required=True)
 
     task_in = schemas.TaskCreate(
         title=title,
@@ -227,7 +291,7 @@ async def create_task_endpoint(
         d=d,
         subject_id=subject_id,
         direction_id=direction_id,
-        links=_parse_links_json(links_json) or [],
+        links=links,
         task_type=task_type,
         group_id=group_id,
         is_team=is_team_bool,
@@ -324,6 +388,7 @@ def _read_existing_file_text(path) -> str:
 @router.put("/{task_id}", response_model=schemas.TaskOut)
 async def update_task_endpoint(
     task_id: int,
+    request: Request,
     title: Optional[str] = Form(None),
     description: Optional[str] = Form(None),
     criteria: Optional[str] = Form(None),
@@ -341,6 +406,7 @@ async def update_task_endpoint(
     group_id: Optional[str] = Form(None),
     is_team: Optional[str] = Form(None),
     prompt_version_ids_json: Optional[str] = Form(None),
+    dependency_ids_json: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
@@ -355,9 +421,50 @@ async def update_task_endpoint(
         raise HTTPException(status_code=404, detail="Задача не найдена")
     if existing.author_id != current_user.id or existing.is_locked:
         raise HTTPException(status_code=403, detail="Нельзя редактировать задачу (заблокирована или не ваша)")
+    if existing.group_id and not is_group_member(db, existing.group_id, current_user.id):
+        raise HTTPException(403, "Для редактирования нужно состоять в группе задачи")
+    previous_updated = existing.updated_at
+    raw = await request.form()
+    # FastAPI replaces empty optional form fields with their defaults.
+    title, description, criteria, deadline = (raw.get(k, v) for k, v in
+        (("title", title), ("description", description), ("criteria", criteria), ("deadline", deadline)))
+    subject_id, direction_id, group_id, links_json = (raw.get(k, v) for k, v in
+        (("subject_id", subject_id), ("direction_id", direction_id), ("group_id", group_id), ("links_json", links_json)))
+    if task_type is not None and task_type not in TASK_TYPES:
+        raise HTTPException(400, "Неизвестный тип задачи")
+    if visibility is not None and visibility not in ("personal", "public", "group"):
+        raise HTTPException(400, "Выберите область видимости задачи")
+    _validate_content(title if title is not None else existing.title,
+                      description if description is not None else existing.description,
+                      description_file or existing.description_file_path)
+    _validate_files(criteria_file, task_file, description_file)
+    _links = _parse_links_json(links_json)
     _child_ids = [c.id for c in db.query(models.Task).filter(models.Task.parent_task_id == existing.id).all()]
+    if existing.parent_task_id or _child_ids:
+        scope = "group" if existing.group_id else existing.visibility.value
+        if ((visibility is not None and visibility != scope)
+                or (group_id is not None and group_id != str(existing.group_id or ""))
+                or (is_team is not None and (str(is_team).lower() in ("true", "1", "yes")) != existing.is_team)):
+            raise HTTPException(400, "Видимость, группа и командный режим фиксированы для связанной задачи")
     if _child_ids and db.query(models.Submission).filter(models.Submission.task_id.in_(_child_ids)).first():
-        raise HTTPException(status_code=403, detail="Нельзя редактировать командную задачу после сдач подзадач")
+        raise HTTPException(status_code=403, detail="Нельзя редактировать родительскую задачу после сдач подзадач")
+
+    dependency_ids = None
+    if dependency_ids_json is not None:
+        if not existing.parent_task_id:
+            raise HTTPException(400, "Зависимости задаются только для подзадач")
+        try:
+            deps = json.loads(dependency_ids_json)
+            if not isinstance(deps, list) or len(deps) > 10 or not all(type(dep) is int for dep in deps):
+                raise ValueError()
+        except ValueError:
+            raise HTTPException(400, "Выберите до 10 зависимостей")
+        allowed = {row.id for row in db.query(models.Task.id).filter(
+            models.Task.parent_task_id == existing.parent_task_id, models.Task.id < existing.id,
+        )}
+        if not set(deps) <= allowed:
+            raise HTTPException(400, "Зависимости должны быть более ранними подзадачами того же родителя")
+        dependency_ids = sorted(set(deps))
 
     new_paths = {}
     files_content = []
@@ -366,9 +473,10 @@ async def update_task_endpoint(
     if criteria_file:
         content = await criteria_file.read()
         try:
-            criteria_text = content.decode("utf-8")
+            file_text = content.decode("utf-8")
         except UnicodeDecodeError:
-            criteria_text = f"[бинарный файл, размер {len(content)} байт]"
+            file_text = f"[бинарный файл, размер {len(content)} байт]"
+        criteria_text = "\n\n".join(t for t in ((criteria_text or "").strip(), file_text.strip()) if t)
         new_paths["criteria_file_path"] = await save_uploaded_file(criteria_file, content, current_user.id)
 
     description_text = description if description is not None else existing.description
@@ -394,10 +502,14 @@ async def update_task_endpoint(
     def _parse_optional_int(v, current):
         if v is None:
             return current
-        return int(v) if v != "" else None
+        try:
+            return int(v) if v != "" else None
+        except ValueError:
+            raise HTTPException(400, "Некорректный идентификатор справочника")
 
     new_subject_id = _parse_optional_int(subject_id, existing.subject_id)
     new_direction_id = _parse_optional_int(direction_id, existing.direction_id)
+    _validate_refs(db, new_subject_id, new_direction_id)
     new_visibility = visibility if visibility else existing.visibility
     if hasattr(new_visibility, "value"):
         new_visibility = new_visibility.value
@@ -417,7 +529,7 @@ async def update_task_endpoint(
     manual_k = None
     if d is not None and d != "":
         try:
-            manual_d = int(float(d))
+            manual_d = int(d)
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Объём (D) должен быть целым числом от 1 до 10")
         if manual_d < 1 or manual_d > 10:
@@ -427,7 +539,7 @@ async def update_task_endpoint(
             manual_k = float(k_hard)
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Сложность (K_hard) должна быть числом от 0.5 до 3.0")
-        if manual_k < 0.5 or manual_k > 3.0:
+        if not isfinite(manual_k) or manual_k < 0.5 or manual_k > 3.0:
             raise HTTPException(status_code=400, detail="Сложность (K_hard) должна быть от 0.5 до 3.0")
 
     # Группа / команда / версии промптов (волна 4)
@@ -447,6 +559,12 @@ async def update_task_endpoint(
         new_is_team = str(is_team).lower() in ("true", "1", "yes")
     if new_is_team and not new_group_id:
         raise HTTPException(status_code=400, detail="Командная задача должна быть задачей группы")
+    if visibility == "group" and not new_group_id:
+        raise HTTPException(400, "Для групповой задачи выберите группу")
+    if (task_type or existing.task_type) == "simple" and new_is_team:
+        raise HTTPException(400, "Командная задача не может быть простой")
+    if new_group_id:
+        new_visibility = "personal"
     _pv_updates = {}
     if prompt_version_ids_json:
         try:
@@ -480,9 +598,8 @@ async def update_task_endpoint(
         if manual_k is None:
             new_k_hard = complexity_result.get("k_hard") or existing.k_hard
 
-    _links = _parse_links_json(links_json)
     _task_kwargs = dict(
-        title=title if title is not None else existing.title,
+        title=title.strip() if title is not None else existing.title,
         description=description_text,
         criteria=criteria_text,
         deadline=deadline_dt,
@@ -503,12 +620,29 @@ async def update_task_endpoint(
     if is_team is not None and is_team != "":
         _task_kwargs["is_team"] = new_is_team
     task_in = schemas.TaskUpdate(**_task_kwargs)
-    task = update_task(db, task_id, task_in, current_user.id)
+    begin_serialized_write(db)
+    db.expire_all()
+    latest = get_task(db, task_id)
+    if not latest or latest.updated_at != previous_updated or latest.is_locked:
+        raise HTTPException(409, "Задача изменилась. Обновите страницу перед сохранением.")
+    if _child_ids != [c.id for c in db.query(models.Task.id).filter_by(parent_task_id=task_id)]:
+        raise HTTPException(409, "Состав подзадач изменился. Обновите страницу.")
+    if _child_ids and db.query(models.Submission.id).filter(models.Submission.task_id.in_(_child_ids)).first():
+        raise HTTPException(409, "По подзадачам уже есть сдачи")
+    if dependency_ids is not None and db.query(models.Task.id).filter(
+        models.Task.id.in_(dependency_ids), models.Task.parent_task_id == latest.parent_task_id
+    ).count() != len(dependency_ids):
+        raise HTTPException(409, "Список зависимостей изменился. Обновите страницу.")
+    if any(gid and not is_group_member(db, gid, current_user.id) for gid in (latest.group_id, new_group_id)):
+        raise HTTPException(403, "Нет доступа к группе задачи")
+    task = update_task(db, task_id, task_in, current_user.id, commit=False)
     if not task:
         raise HTTPException(status_code=403, detail="Нельзя редактировать задачу (заблокирована или не ваша)")
 
     task.d = new_d
     task.k_hard = new_k_hard
+    if dependency_ids is not None:
+        task.dependency_ids = dependency_ids
     if _pv_updates:
         _merged_pv = dict(existing.prompt_version_ids or {})
         _merged_pv.update(_pv_updates)
@@ -516,9 +650,10 @@ async def update_task_endpoint(
     for field, path in new_paths.items():
         setattr(task, field, path)
     db.add(task)
+    db.flush()
+    record_task_revision(db, task, current_user.id, commit=False)
     db.commit()
     db.refresh(task)
-    record_task_revision(db, task, current_user.id)
     return enrich_task(task, db, current_user.id)
 
 
@@ -536,18 +671,33 @@ async def decompose_task_endpoint(
         raise HTTPException(status_code=403, detail="Разбивать задачу может только автор")
     if task.is_locked:
         raise HTTPException(status_code=400, detail="Задача заблокирована после первой сдачи")
+    if task.parent_task_id:
+        raise HTTPException(400, "Декомпозиция доступна только для родительской задачи")
+    from app.config import settings
+    if not settings.OPENROUTER_API_KEY:
+        raise HTTPException(503, "LLM не настроена. Добавьте подзадачи вручную.")
     try:
         subtasks = await decompose_task_with_llm(
             task_description=task.description, criteria=task.criteria, task_d=task.d,
             db=db, user_id=current_user.id,
         )
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"LLM не смогла предложить подзадачи: {e}")
+    except Exception:
+        raise HTTPException(status_code=502, detail="LLM не смогла предложить подзадачи")
     return {
         "task_id": task.id, "task_d": task.d,
         "suggested": bool(task.d and task.d >= 7),
         "subtasks": subtasks,
     }
+
+
+@router.get("/{task_id}/subtasks", response_model=List[schemas.TaskOut])
+def list_subtasks(task_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    parent = get_task(db, task_id)
+    if not parent or not user_can_view_task(db, parent, current_user.id):
+        raise HTTPException(404, "Задача не найдена")
+    return [enrich_task(child, db, current_user.id) for child in
+            db.query(models.Task).filter_by(parent_task_id=task_id).order_by(models.Task.id)
+            if user_can_view_task(db, child, current_user.id)]
 
 
 @router.post("/{task_id}/subtasks", status_code=status.HTTP_201_CREATED)
@@ -557,7 +707,8 @@ def create_subtasks_endpoint(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    """Создать подзадачи командной задачи из заполненных полей (LLM-предложение или вручную)."""
+    """Подзадачи наследуют доступ и дедлайн; зависимости только на уже созданных соседей."""
+    begin_serialized_write(db)
     parent = get_task(db, task_id)
     if not parent:
         raise HTTPException(status_code=404, detail="Задача не найдена")
@@ -565,47 +716,48 @@ def create_subtasks_endpoint(
         raise HTTPException(status_code=403, detail="Подзадачи может создавать только автор до первой сдачи")
     if not req.subtasks or len(req.subtasks) > 5:
         raise HTTPException(status_code=400, detail="От 1 до 5 подзадач")
-    if not parent.group_id:
-        raise HTTPException(status_code=400, detail="Командная задача должна быть задачей группы")
-    if db.query(models.Task).filter(models.Task.parent_task_id == parent.id).first():
-        raise HTTPException(status_code=400, detail="Подзадачи уже созданы — повторное создание запрещено")
+    if parent.parent_task_id:
+        raise HTTPException(400, "Допускается один уровень вложенности")
+    if parent.group_id and not is_group_member(db, parent.group_id, current_user.id):
+        raise HTTPException(403, "Нет доступа к группе задачи")
+    siblings = db.query(models.Task).filter_by(parent_task_id=parent.id).all()
+    if len(siblings) + len(req.subtasks) > 30:
+        raise HTTPException(400, "Максимум 30 подзадач у родителя")
+    sibling_ids = {child.id for child in siblings}
     if db.query(models.Submission).filter(models.Submission.task_id == parent.id).first():
         raise HTTPException(status_code=400, detail="По родительской задаче уже есть сдачи — разбивать поздно")
     # Валидируем все элементы ДО создания хотя бы одной подзадачи (без частичных партий)
     for st in req.subtasks:
-        if not (st.title or "").strip() or not (st.description or "").strip():
-            raise HTTPException(status_code=400, detail="У каждой подзадачи нужны название и описание")
-    parent.is_team = True
-    db.add(parent)
+        _validate_content(st.title, st.description)
+        if len(st.dependency_ids) > 10 or not set(st.dependency_ids) <= sibling_ids:
+            raise HTTPException(400, "Выберите до 10 зависимостей из существующих подзадач этого родителя")
+    if parent.is_team and siblings and db.query(models.Submission).filter(models.Submission.task_id.in_(sibling_ids)).first():
+        raise HTTPException(409, "Командный план нельзя расширять после начала сдач")
     created = []
     child_d = max(1, (parent.d or 3) // len(req.subtasks)) if parent.d else None
-    child_type = parent.task_type if parent.task_type in ("normal", "defense", "live_check") else "normal"
+    child_type = parent.task_type
     for st in req.subtasks:
-        if not (st.title or "").strip() or not (st.description or "").strip():
-            raise HTTPException(status_code=400, detail="У каждой подзадачи нужны название и описание")
         task_in = schemas.TaskCreate(
             title=st.title.strip(), description=st.description.strip(),
             criteria=(st.criteria or "").strip(), deadline=parent.deadline,
-            visibility="personal", d=child_d,
+            visibility=parent.visibility.value, d=child_d,
             subject_id=parent.subject_id, direction_id=parent.direction_id,
             links=parent.links or [], task_type=child_type,
             group_id=parent.group_id, is_team=False,
         )
-        child = create_task(db, task_in, current_user.id, k_hard=parent.k_hard or 1.0)
+        child = create_task(db, task_in, current_user.id, k_hard=parent.k_hard or 1.0, commit=False)
         child.parent_task_id = parent.id
-        child.group_id = parent.group_id
+        child.dependency_ids = sorted(set(st.dependency_ids))
         child.prompt_version_ids = dict(parent.prompt_version_ids or {})
-        child.is_approved = True
-        child.criteria_approved = True
-        child.approvals_count = 1
-        child.approvals_needed = 1
-        db.add(child)
-        db.commit()
-        db.refresh(child)
-        record_task_revision(db, child, current_user.id, summary="Создание подзадачи")
-        created.append(enrich_task(child, db, current_user.id))
-    db.refresh(parent)
-    record_task_revision(db, parent, current_user.id, summary="Создание подзадач")
+        if parent.is_team:
+            child.is_approved = True
+            child.criteria_approved = True
+            child.approvals_count = 1
+        db.flush()
+        record_task_revision(db, child, current_user.id, summary="Создание подзадачи", commit=False)
+        created.append(child)
+    record_task_revision(db, parent, current_user.id, summary="Создание подзадач", commit=False)
+    db.commit()
     try:
         from app.crud import create_notification, get_group_member_ids
         for _uid in get_group_member_ids(db, parent.group_id):
@@ -615,7 +767,8 @@ def create_subtasks_endpoint(
         db.commit()
     except Exception:
         pass
-    return {"task": enrich_task(parent, db, current_user.id), "subtasks": created}
+    return {"task": enrich_task(parent, db, current_user.id),
+            "subtasks": [enrich_task(child, db, current_user.id) for child in created]}
 
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -624,6 +777,7 @@ def delete_task_endpoint(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    begin_serialized_write(db)
     if not delete_task(db, task_id, current_user.id):
         raise HTTPException(status_code=403, detail="Нельзя удалить задачу")
     return None
@@ -636,6 +790,7 @@ def approve_task(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    begin_serialized_write(db)
     result = approve_task_criteria(db, task_id, current_user.id, approval.agreed)
     if not result:
         raise HTTPException(status_code=400, detail="Не удалось одобрить критерии")
@@ -669,6 +824,7 @@ def list_task_revisions(task_id: int, db: Session = Depends(get_db), current_use
         raise HTTPException(status_code=403, detail="Нет доступа к этой задаче")
     out = []
     for rev in get_task_revisions(db, task):
+        snapshot = {k: v for k, v in (rev.snapshot or {}).items() if not k.endswith("_file_path")}
         out.append({
             "id": rev.id,
             "version_number": rev.version_number,
@@ -676,7 +832,7 @@ def list_task_revisions(task_id: int, db: Session = Depends(get_db), current_use
             "editor_username": rev.editor.username if rev.editor else None,
             "summary": rev.summary,
             "changed_fields": rev.changed_fields or [],
-            "snapshot": rev.snapshot or {},
+            "snapshot": snapshot,
             "created_at": rev.created_at.isoformat() if rev.created_at else None,
         })
     return out
@@ -754,7 +910,7 @@ async def submit_report(
     current_user: models.User = Depends(get_current_user),
 ):
     task = get_task(db, task_id)
-    if not task:
+    if not task or not user_can_view_task(db, task, current_user.id):
         raise HTTPException(status_code=404, detail="Задача не найдена")
 
     # Валидация лимитов файлов (читаем один раз, сохраняем содержимое)
@@ -769,6 +925,11 @@ async def submit_report(
             raise HTTPException(status_code=400, detail="Суммарный размер файлов превышает 50 МБ")
         file_contents.append((f.filename, content))
 
+    begin_serialized_write(db)
+    db.expire_all()
+    task = get_task(db, task_id)
+    if not task or not user_can_view_task(db, task, current_user.id):
+        raise HTTPException(404, "Задача не найдена")
     # Вторая попытка: копия предыдущей отправки пользователя (форма предзаполнена
     # на фронтенде), файлы прикрепляются заново. Предмет списывается при отправке.
     is_retry = False
@@ -816,12 +977,6 @@ async def submit_report(
         db.commit()
         from app.crud import update_user_coins
         update_user_coins(db, current_user, 10, type="task", description=f"Простая задача #{task_id}: отмечено «написал»")
-
-    subs_count = db.query(models.Submission).filter(models.Submission.task_id == task_id).count()
-    if subs_count == 1 and not task.is_locked:
-        task.is_locked = True
-        db.add(task)
-        db.commit()
 
     try:
         from app.crud import create_notification

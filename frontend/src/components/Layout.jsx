@@ -1,408 +1,142 @@
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useAuth } from '../context/AuthContext'
 import API from '../services/api'
 import Avatar from './Avatar'
-import {
-  LayoutDashboard, LogOut, FileText, BarChart3, ShoppingCart, Trophy,
-  Medal, History, User, Settings, Plus, ArrowLeft, Clock, DollarSign,
-  Menu, X, Package, Key, Settings as SettingsIcon, UserCircle, Mail, Award, CalendarDays, GraduationCap, Info, Bell, Users, UsersRound, ClipboardList, Swords, FileText as PromptIcon
-} from 'lucide-react'
+import { Bell, CalendarDays, ClipboardList, FileText, FolderKanban, Menu, X, ChevronDown, LogOut } from 'lucide-react'
+
+const primary = [
+  ['/week', 'Моя неделя', CalendarDays],
+  ['/', 'Задачи', ClipboardList, ['/tasks/', '/submission/', '/defense/']],
+  ['/projects', 'Проекты', FolderKanban],
+  ['/knowledge', 'База знаний', FileText],
+]
+const groups = [
+  ['Учёба', [['/calendar', 'Календарь на месяц'], ['/itmo', 'Кабинет ИТМО'], ['/study-chat', 'Учебные чаты'], ['/activity', 'Активность ПК']]],
+  ['Сообщество', [['/friends', 'Друзья'], ['/groups', 'Группы'], ['/seasons', 'Сезоны'], ['/rating', 'Рейтинг'], ['/quests', 'Задания недели'], ['/bets', 'Пари'], ['/achievements', 'Достижения']]],
+  ['Магазин и предметы', [['/shop', 'Магазин'], ['/inventory', 'Хранилище'], ['/exchange', 'Обмен']]],
+  ['Инструменты', [['/logs', 'Логи LLM'], ['/prompts', 'Промпты LLM'], ['/invite', 'Приглашения'], ['/info', 'О проекте']]],
+]
+const matches = (path, to) => path === to || (to !== '/' && path.startsWith(`${to}/`))
+const itemStyle = active => `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm ${
+  active ? 'bg-blue-100 text-blue-700 font-semibold' : 'text-gray-700 hover:bg-gray-100'
+}`
 
 export default function Layout() {
   const { user, logout, refreshUser } = useAuth()
   const navigate = useNavigate()
-  const location = useLocation()
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [rightPanelOpen, setRightPanelOpen] = useState(false)
-  const [userMenuOpen, setUserMenuOpen] = useState(false)
-  const [unreadCount, setUnreadCount] = useState(0)
-
-  const loadUnread = () => {
-    API.get('/notifications/unread-count')
-      .then((res) => setUnreadCount(res.data.unread || 0))
-      .catch(() => {})
-  }
+  const { pathname } = useLocation()
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [expanded, setExpanded] = useState({})
+  const [unread, setUnread] = useState(0)
+  const profile = useRef(null)
+  const mobileToggle = useRef(null)
+  const profileToggle = useRef(null)
 
   useEffect(() => {
-    loadUnread()
-    const t = setInterval(loadUnread, 30000)
-    const onRead = () => loadUnread()
-    window.addEventListener('notifications-read', onRead)
+    let active = true
+    const load = () => API.get('/notifications/unread-count')
+      .then(res => { if (active) setUnread(res.data.unread || 0) }).catch(() => {})
+    load()
+    const timer = setInterval(load, 30_000)
+    window.addEventListener('notifications-read', load)
     return () => {
-      clearInterval(t)
-      window.removeEventListener('notifications-read', onRead)
+      active = false
+      clearInterval(timer)
+      window.removeEventListener('notifications-read', load)
     }
   }, [])
 
-  // Шапка (рейтинг/аватар/монеты) не должна устаревать после действий на других страницах:
-  // при смене маршрута перечитываем /users/me.
   useEffect(() => {
-    if (user) refreshUser()
+    setMobileOpen(false)
+    setMenuOpen(false)
+    refreshUser()
+    // Refresh the header counters on each navigation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.pathname])
+  }, [pathname])
 
-  // Закрывать меню при изменении размера экрана или клике снаружи
   useEffect(() => {
-    if (window.innerWidth >= 1024) {
-      setMobileMenuOpen(false)
-      setRightPanelOpen(false)
+    const onClick = event => { if (!profile.current?.contains(event.target)) setMenuOpen(false) }
+    const onKey = event => {
+      if (event.key !== 'Escape') return
+      if (menuOpen) { setMenuOpen(false); profileToggle.current?.focus() }
+      else if (mobileOpen) { setMobileOpen(false); mobileToggle.current?.focus() }
     }
-
-    function handleClickOutside(event) {
-      if (userMenuOpen && !event.target.closest('.group')) {
-        setUserMenuOpen(false)
-      }
+    document.addEventListener('pointerdown', onClick)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onClick)
+      document.removeEventListener('keydown', onKey)
     }
-
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [window.innerWidth, userMenuOpen])
-
-  // Левое меню — только LMS. Рейтинг и настройки — в меню профиля сверху.
-  const leftMenu = [
-    { to: '/', icon: <LayoutDashboard className="w-5 h-5" />, label: 'Задачи' },
-    { to: '/tasks/create', icon: <Plus className="w-5 h-5" />, label: 'Создать задачу' },
-    { to: '/profile', icon: <FileText className="w-5 h-5" />, label: 'История сдач' },
-    { to: '/logs', icon: <History className="w-5 h-5" />, label: 'Логи LLM' },
-    { to: '/calendar', icon: <CalendarDays className="w-5 h-5" />, label: 'Календарь' },
-    { to: '/seasons', icon: <GraduationCap className="w-5 h-5" />, label: 'Сезоны' },
-    { to: '/friends', icon: <Users className="w-5 h-5" />, label: 'Друзья' },
-    { to: '/groups', icon: <UsersRound className="w-5 h-5" />, label: 'Группы' },
-    { to: '/quests', icon: <ClipboardList className="w-5 h-5" />, label: 'Задания недели' },
-    { to: '/bets', icon: <Swords className="w-5 h-5" />, label: 'Пари' },
-    { to: '/prompts', icon: <PromptIcon className="w-5 h-5" />, label: 'Промпты LLM' },
-    { to: '/notifications', icon: <Bell className="w-5 h-5" />, label: 'Уведомления' },
-    { to: '/info', icon: <Info className="w-5 h-5" />, label: 'Инфо' },
-  ]
-
-  // Меню пользователя (кнопка профиля в шапке): профиль, рейтинг, настройки и пр.
-  const userMenu = [
-    { to: '/profile/me', icon: <UserCircle className="w-4 h-4" />, label: 'Профиль' },
-    { to: '/rating', icon: <BarChart3 className="w-4 h-4" />, label: 'Рейтинг' },
-    { to: '/settings', icon: <SettingsIcon className="w-4 h-4" />, label: 'Настройки' },
-    { to: '/invite', icon: <Mail className="w-4 h-4" />, label: 'Приглашения' },
-    { to: '/achievements', icon: <Award className="w-4 h-4" />, label: 'Достижения' },
-  ]
-
-  const rightMenu = [
-    { to: '/inventory', icon: <Package className="w-5 h-5" />, label: 'Хранилище' },
-    { to: '/shop', icon: <ShoppingCart className="w-5 h-5" />, label: 'Магазин' },
-  ]
-
-  const handleNavClick = () => {
-    if (window.innerWidth < 1024) {
-      setMobileMenuOpen(false)
-    }
-  }
+  }, [menuOpen, mobileOpen])
 
   return (
-    <div className="bg-gray-50 min-h-screen">
-      {/* ===== ШАПКА ===== */}
-      <div className="bg-white border-b h-16 hidden md:flex items-center justify-between px-4 lg:px-6 z-30">
-        {/* Левая часть: иконка профиля + название */}
-        <div className="flex items-center gap-3 relative group">
-          <div onClick={() => setUserMenuOpen(!userMenuOpen)} className="cursor-pointer hover:opacity-80 transition">
-            <Avatar user={user} />
-          </div>
-          <h1 className="text-xl font-bold text-blue-600 hidden sm:block tracking-tight">
-            Semester League
-          </h1>
-          <span className="bg-blue-50 border border-blue-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5" title="Ваш рейтинг в текущем сезоне">
-            <span className="text-blue-600">⭐</span>
-            <span className="font-semibold text-gray-800 text-sm">{user?.current_season_rating ?? 0}</span>
-          </span>
-
-          {userMenuOpen && (
-            <div className="absolute left-0 top-full mt-2 w-52 bg-white border border-gray-200 rounded-lg shadow-lg py-2 z-50">
-              <div className="px-4 py-2 border-b border-gray-100">
-                <div className="text-sm font-semibold text-gray-800">{user?.username || 'Пользователь'}</div>
-              </div>
-              {userMenu.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  onClick={() => setUserMenuOpen(false)}
-                  className="flex items-center gap-3 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition"
-                >
-                  {item.icon} {item.label}
-                </NavLink>
-              ))}
-              <div className="border-t border-gray-100 my-2"></div>
-              <button
-                onClick={() => { logout(); navigate('/login'); setUserMenuOpen(false) }}
-                className="flex items-center gap-3 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 transition w-full text-left"
-              >
-                <LogOut className="w-4 h-4" /> Выйти
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Центр: валюты */}
-        <div className="flex items-center gap-3 hidden sm:flex">
-          <div className="bg-yellow-50 border border-yellow-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
-            <span className="text-yellow-600">🪙</span>
-            <span className="font-semibold text-gray-800 text-sm">{user?.coins}</span>
-          </div>
-          <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
-            <span className="text-red-600">🍫</span>
-            <span className="font-semibold text-gray-800 text-sm">{user?.chocolates}</span>
-          </div>
-          <div className="bg-orange-50 border border-orange-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
-            <span className="text-orange-600">🥜</span>
-            <span className="font-semibold text-gray-800 text-sm">{user?.kozinaki}</span>
-          </div>
-          <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
-            <span className="text-amber-700">☕</span>
-            <span className="font-semibold text-gray-800 text-sm">{user?.cocoa ?? 0}</span>
-          </div>
-        </div>
-
-        {/* Правая часть: выход */}
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => { logout(); navigate('/login') }}
-            className="text-gray-600 hover:text-gray-900"
-          >
-            <LogOut className="w-5 h-5" />
+    <div className="bg-gray-50 h-[100dvh] flex flex-col overflow-hidden">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-3 focus:bg-white">К содержимому</a>
+      <header className="relative z-30 flex shrink-0 items-center gap-3 justify-between border-b bg-white px-3 py-2 sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <button ref={mobileToggle} type="button" aria-label={mobileOpen ? 'Закрыть меню' : 'Открыть меню'}
+            aria-expanded={mobileOpen} aria-controls="main-navigation" className="p-2 lg:hidden"
+            onClick={() => { setMobileOpen(!mobileOpen); setMenuOpen(false) }}>
+            {mobileOpen ? <X size={22} /> : <Menu size={22} />}
           </button>
+          <span className="truncate font-bold text-blue-700 sm:text-xl">Semester League</span>
         </div>
-      </div>
-
-      {/* Mobile Header (меню гамбургер) */}
-      <div className="md:hidden flex items-center justify-between px-4 py-3 bg-white border-b z-20">
-        <div className="flex items-center gap-3 relative group">
-          <div onClick={() => setUserMenuOpen(!userMenuOpen)} className="cursor-pointer hover:opacity-80 transition">
-            <Avatar user={user} />
-          </div>
-          <div className="font-bold text-blue-600 text-sm">Semester League</div>
-          <span className="bg-blue-50 border border-blue-200 rounded-lg px-2 py-1 flex items-center gap-1" title="Ваш рейтинг в текущем сезоне">
-            <span className="text-blue-600 text-sm">⭐</span>
-            <span className="font-semibold text-gray-800 text-xs">{user?.current_season_rating ?? 0}</span>
-          </span>
-        </div>
-
-        {userMenuOpen && (
-          <div className="absolute left-0 top-full mt-2 w-52 bg-white border border-gray-200 rounded-lg shadow-lg py-2 z-50">
-            <div className="px-4 py-2 border-b border-gray-100">
-              <div className="text-sm font-semibold text-gray-800">{user?.username || 'Пользователь'}</div>
-            </div>
-            {userMenu.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={() => setUserMenuOpen(false)}
-                className="flex items-center gap-3 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition"
-              >
-                {item.icon} {item.label}
-              </NavLink>
-            ))}
-            <div className="border-t border-gray-100 my-2"></div>
-            <button
-              onClick={() => { logout(); navigate('/login'); setUserMenuOpen(false) }}
-              className="flex items-center gap-3 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 transition w-full text-left"
-            >
-              <LogOut className="w-4 h-4" /> Выйти
+        <div className="flex shrink-0 items-center gap-2 sm:gap-4">
+          <span className="hidden text-sm text-gray-700 sm:inline" title="Рейтинг сезона">⭐ {user?.current_season_rating ?? 0}</span>
+          <span className="text-sm text-gray-700" title="Монеты">🪙 {user?.coins ?? 0}</span>
+          <NavLink className="relative rounded-lg p-2 hover:bg-gray-100" to="/notifications"
+            aria-label={unread ? `Уведомления: ${unread} новых` : 'Уведомления'}>
+            <Bell size={20} />
+            {unread > 0 && <span aria-hidden="true" className="absolute right-0 top-0 rounded-full bg-red-600 px-1 text-[10px] text-white">{unread}</span>}
+          </NavLink>
+          <div ref={profile} className="relative">
+            <button ref={profileToggle} type="button" aria-label="Меню аккаунта" aria-expanded={menuOpen} aria-controls="account-menu"
+              className="rounded-full" onClick={() => { setMenuOpen(!menuOpen); setMobileOpen(false) }}>
+              <Avatar user={user} />
             </button>
-          </div>
-        )}
-
-        <div className="flex items-center gap-2">
-          <div className="bg-yellow-50 border border-yellow-200 rounded-lg px-2 py-1 flex items-center gap-1">
-            <span className="text-yellow-600 text-sm">🪙</span>
-            <span className="font-semibold text-gray-800 text-xs">{user?.coins ?? 0}</span>
-          </div>
-          {mobileMenuOpen ? (
-            <button onClick={() => setMobileMenuOpen(false)} className="text-gray-600 hover:text-gray-900">
-              <X className="w-5 h-5" />
-            </button>
-          ) : (
-            <button onClick={() => setMobileMenuOpen(true)} className="text-gray-600 hover:text-gray-900">
-              <Menu className="w-5 h-5" />
-            </button>
-          )}
-          <button
-            onClick={() => { logout(); navigate('/login') }}
-            className="text-gray-600 hover:text-gray-900"
-          >
-            <LogOut className="w-5 h-5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Mobile Overlay */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm"
-          onClick={() => setMobileMenuOpen(false)}
-        />
-      )}
-
-      {/* ===== БОКОВЫЕ ПАНЕЛИ ===== */}
-      <div className="flex flex-1 h-[calc(100vh-4rem)]">
-
-        {/* Левое меню (LMS) */}
-        <aside
-          className={`hidden lg:flex flex-col w-64 bg-white border-r border-gray-200 shrink-0`}
-        >
-          <div className="p-4 mb-4">
-            <div className="text-xl font-bold text-blue-600 flex items-center gap-2">
-              Semester League
-            </div>
-          </div>
-          <nav className="space-y-1 p-3">
-            {leftMenu.map((item, idx) => (
-              <NavLink
-                key={idx}
-                to={item.to}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 rounded-lg transition ${isActive ? 'bg-blue-100 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'}`
-                }
-                onClick={handleNavClick}
-              >
-                {item.icon}
-                <span className="text-sm">{item.label}</span>
-                  {item.to === '/notifications' && unreadCount > 0 && (
-                    <span className="ml-auto bg-red-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5">{unreadCount}</span>
-                  )}
-              </NavLink>
-            ))}
-          </nav>
-        </aside>
-
-        {/* Контент */}
-        <main className={`flex-1 overflow-y-auto p-4 lg:p-6 min-h-full`}>
-          <Outlet />
-        </main>
-
-        {/* Правое меню (игры) */}
-        <aside
-          className={`hidden lg:flex flex-col w-72 bg-white border-l border-gray-200 shrink-0`}
-        >
-          <div className="p-4 border-b border-gray-200">
-            <h3 className="font-semibold text-gray-800 flex items-center gap-2">
-              <Package className="w-4 h-4 text-blue-600" /> Магазин и хранилище
-            </h3>
-            <p className="text-xs text-gray-500 mt-1">Магазин, коробки и ваши предметы</p>
-          </div>
-          <nav className="space-y-2 p-3">
-            {rightMenu.map((item, idx) => (
-              <NavLink
-                key={idx}
-                to={item.to}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2 rounded-lg transition ${isActive ? 'bg-blue-50 text-blue-600 font-medium' : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'}`
-                }
-              >
-                {item.icon}
-                <span className="text-sm">{item.label}</span>
-                  {item.to === '/notifications' && unreadCount > 0 && (
-                    <span className="ml-auto bg-red-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5">{unreadCount}</span>
-                  )}
-              </NavLink>
-            ))}
-          </nav>
-        </aside>
-      </div>
-
-      {/* ===== МОБИЛЬНОЕ МЕНЮ ===== */}
-      <div
-        className={`fixed inset-y-0 left-0 z-50 w-72 bg-white border-r border-gray-200 transform transition-transform duration-300 ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} lg:hidden`}
-      >
-        <div className="p-4 mb-4 border-b border-gray-200">
-          <div className="text-lg font-bold text-blue-600 flex items-center gap-2">
-            Semester League
+            {menuOpen && <div id="account-menu" className="absolute right-0 top-full mt-2 w-48 rounded-lg border bg-white p-2 shadow-lg">
+              <p className="truncate px-3 py-2 text-sm font-semibold">{user?.username}</p>
+              <NavLink to="/profile/me" onClick={() => setMenuOpen(false)} className={itemStyle(pathname.startsWith('/profile'))}>Профиль и сдачи</NavLink>
+              <NavLink to="/settings" onClick={() => setMenuOpen(false)} className={itemStyle(pathname === '/settings')}>Настройки</NavLink>
+              <button type="button" className={`${itemStyle(false)} w-full`} onClick={() => { logout(); navigate('/login') }}><LogOut size={16} /> Выйти</button>
+            </div>}
           </div>
         </div>
-        <nav className="space-y-1 p-3">
-          {leftMenu.map((item, idx) => (
-            <NavLink
-              key={idx}
-              to={item.to}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2.5 rounded-lg transition ${isActive ? 'bg-blue-100 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'}`
-              }
-              onClick={handleNavClick}
-            >
-              {item.icon}
-              <span className="text-sm">{item.label}</span>
-                  {item.to === '/notifications' && unreadCount > 0 && (
-                    <span className="ml-auto bg-red-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5">{unreadCount}</span>
-                  )}
+      </header>
+      <div className="relative flex flex-1 min-h-0">
+        {mobileOpen && <div aria-hidden="true" className="absolute inset-0 z-10 bg-black/40 lg:hidden" onClick={() => setMobileOpen(false)} />}
+        <nav id="main-navigation" aria-label="Основная навигация"
+          className={`${mobileOpen ? 'absolute inset-y-0 left-0 z-20 block' : 'hidden'} w-64 shrink-0 overflow-y-auto border-r bg-white p-3 lg:static lg:block`}>
+          {primary.map(([to, label, Icon, prefixes = []]) => {
+            const active = matches(pathname, to) || prefixes.some(prefix => pathname.startsWith(prefix))
+            return <NavLink end={to === '/'} to={to} key={to} className={itemStyle(active)} onClick={() => setMobileOpen(false)}>
+              <Icon size={19} /> {label}
             </NavLink>
-          ))}
-          <div className="border-t border-gray-200 pt-3 mt-3">
-            <h3 className="text-xs font-bold text-gray-400 uppercase mb-2">Магазин и хранилище</h3>
-            {rightMenu.map((item, idx) => (
-              <NavLink
-                key={idx}
-                to={item.to}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2 rounded-lg transition ${isActive ? 'bg-blue-100 text-blue-600 font-medium' : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'}`
-                }
-                onClick={handleNavClick}
-              >
-                {item.icon}
-                <span className="text-sm">{item.label}</span>
-                  {item.to === '/notifications' && unreadCount > 0 && (
-                    <span className="ml-auto bg-red-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5">{unreadCount}</span>
-                  )}
-              </NavLink>
-            ))}
+          })}
+          <div className="mt-4 border-t pt-2">
+            {groups.map(([label, links], index) => {
+              const containsActive = links.some(([to]) => matches(pathname, to))
+              const open = expanded[index] ?? containsActive
+              return <div key={label}>
+                <button type="button" aria-expanded={open} aria-controls={`section-nav-${index}`}
+                  onClick={() => setExpanded(prev => ({ ...prev, [index]: !open }))}
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm hover:bg-gray-100 ${containsActive ? 'font-semibold text-blue-700' : 'text-gray-600'}`}>
+                  {label}<ChevronDown size={15} className={open ? 'rotate-180' : ''} />
+                </button>
+                <div id={`section-nav-${index}`} hidden={!open} className="pl-3">
+                  {links.map(([to, name]) => <NavLink key={to} to={to} onClick={() => setMobileOpen(false)}
+                    className={itemStyle(matches(pathname, to))}>{name}</NavLink>)}
+                </div>
+              </div>
+            })}
           </div>
         </nav>
-        <div className="mt-auto border-t border-gray-200 pt-4 px-4">
-          <div className="flex items-center gap-3 text-sm text-gray-600 mb-4">
-            <User className="w-4 h-4" />
-            <span>{user?.username || 'Пользователь'}</span>
-          </div>
-          <button
-            onClick={() => { logout(); navigate('/login') }}
-            className="flex items-center gap-3 px-3 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition w-full"
-          >
-            <LogOut className="w-4 h-4" />
-            Выйти
-          </button>
-        </div>
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 overflow-y-auto p-4 lg:p-6">
+          <Outlet />
+        </main>
       </div>
-
-      {/* Правое мобильное меню */}
-      {rightPanelOpen && (
-        <div
-          className="fixed inset-y-0 right-0 z-50 w-72 bg-white border-l border-gray-200 transform transition-transform duration-300 ${rightPanelOpen ? 'translate-x-0' : '-translate-x-full'} lg:hidden"
-        >
-          <div className="p-4 border-b border-gray-200">
-            <h3 className="font-semibold text-gray-800 flex items-center gap-2">
-              <Package className="w-4 h-4 text-blue-600" /> Хранилище
-            </h3>
-          </div>
-          <nav className="space-y-2 p-3">
-            {rightMenu.map((item, idx) => (
-              <NavLink
-                key={idx}
-                to={item.to}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2 rounded-lg transition ${isActive ? 'bg-blue-50 text-blue-600 font-medium' : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'}`
-                }
-                onClick={() => setRightPanelOpen(false)}
-              >
-                {item.icon}
-                <span className="text-sm">{item.label}</span>
-                  {item.to === '/notifications' && unreadCount > 0 && (
-                    <span className="ml-auto bg-red-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5">{unreadCount}</span>
-                  )}
-              </NavLink>
-            ))}
-          </nav>
-        </div>
-      )}
-      {rightPanelOpen && (
-        <div
-          className="fixed inset-0 z-49 bg-black/50 backdrop-blur-sm"
-          onClick={() => setRightPanelOpen(false)}
-        />
-      )}
     </div>
   )
 }

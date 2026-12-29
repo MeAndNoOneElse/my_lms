@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "name": "Semester League · локальный трекер",
+  "version": "0.1.0",
+  "description": "Считает время активных вкладок по доменам и ограничивает выбранные сайты.",
+  "permissions": ["tabs", "storage", "alarms", "idle", "webRequest", "webRequestBlocking", "webNavigation", "http://*/*", "https://*/*"],
+  "incognito": "not_allowed",
+  "content_security_policy": "script-src 'self'; object-src 'none'; frame-ancestors 'none'",
+  "web_accessible_resources": ["popup.html"],
+  "browser_specific_settings": {
+    "gecko": {"id": "local-activity@semester-league.invalid", "strict_min_version": "115.0", "data_collection_permissions": {"required": ["none"]}}
+  },
+  "background": {"scripts": ["rules.js", "background.js"], "persistent": true},
+  "browser_action": {"default_title": "Локальный трекер", "default_popup": "popup.html"},
+  "options_ui": {"page": "popup.html", "open_in_tab": true}
+}

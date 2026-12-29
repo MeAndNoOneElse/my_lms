@@ -1,16 +1,30 @@
 import { useState, useEffect } from 'react'
-import { useNavigate, Link } from 'react-router-dom'
+import { useLocation, useNavigate, Link } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext'
 import API from '../services/api'
 import { FileText, Loader2 } from 'lucide-react'
+import { checkDeadline, deadlineHint, formError } from '../services/formErrors'
+import { forgetKnowledgeDraft, peekTelegramTaskDraft } from '../services/knowledgeDraft'
 
 export default function TaskCreate() {
+  const { state } = useLocation()
+  const { user } = useAuth()
+  const ticket = state?.telegramDraftTicket
+  return <TaskCreateForm key={`${user?.username}:${ticket || ''}`} owner={user?.username} ticket={ticket} />
+}
+
+function TaskCreateForm({ owner, ticket }) {
+  const [draft] = useState(() => peekTelegramTaskDraft(owner, ticket))
+  const draftSourcePath = draft && `/study-chat?${new URLSearchParams({
+    chat: draft.chatId, source: draft.source, ...(draft.messageId ? { message: draft.messageId } : {}),
+  })}`
   const [form, setForm] = useState({
-    title: '',
-    description: '',
+    title: draft?.title || '',
+    description: draft?.body || '',
     criteria: '',
     deadline: '',
     visibility: 'personal',
-    task_type: 'normal',
+    task_type: draft ? 'simple' : 'normal',
     subject_id: '',
     direction_id: '',
     group_id: '',
@@ -30,11 +44,16 @@ export default function TaskCreate() {
   const [links, setLinks] = useState([{ title: '', url: '' }])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [confirmed, setConfirmed] = useState(false)
   const navigate = useNavigate()
 
   useEffect(() => {
     loadRefs()
   }, [])
+
+  useEffect(() => {
+    if (draft) forgetKnowledgeDraft(ticket)
+  }, [draft, ticket])
 
   async function loadRefs() {
     try {
@@ -48,7 +67,7 @@ export default function TaskCreate() {
       setGroups(groupsRes.data || [])
       loadPromptOptions('')
     } catch (e) {
-      console.error('Не удалось загрузить справочники:', e)
+      setError(formError(e, 'Не удалось загрузить справочники. Обновите страницу.'))
     }
   }
 
@@ -67,7 +86,22 @@ export default function TaskCreate() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (loading || (draft && !confirmed)) return
     setError('')
+    if (!checkDeadline(e.currentTarget.elements.namedItem('deadline'))) {
+      setError(deadlineHint)
+      return
+    }
+    if (!form.title.trim() || !form.description.trim() && !descriptionFile) {
+      const key = form.title.trim() ? 'description' : 'title'
+      setError(key === 'title' ? 'Введите название задачи, не только пробелы.' : 'Введите описание или приложите файл с описанием.')
+      e.currentTarget.elements.namedItem(key)?.focus()
+      return
+    }
+    if ([taskFile, criteriaFile, descriptionFile].reduce((size, file) => size + (file?.size || 0), 0) > 50 * 1024 * 1024) {
+      setError('Суммарный размер файлов задачи не должен превышать 50 МБ.')
+      return
+    }
     setLoading(true)
     try {
       const formData = new FormData()
@@ -92,15 +126,22 @@ export default function TaskCreate() {
       if (criteriaFile) formData.append('criteria_file', criteriaFile)
       if (taskFile) formData.append('task_file', taskFile)
       if (descriptionFile) formData.append('description_file', descriptionFile)
-      formData.append('links_json', JSON.stringify(links.filter((l) => l.url.trim())))
+      const taskLinks = links.filter((link) => link.url.trim())
+      if (draft) {
+        formData.append('telegram_chat_id', draft.chatId)
+        formData.append('telegram_source', draft.source)
+        if (draft.messageId) formData.append('telegram_message_id', draft.messageId)
+        formData.append('telegram_confirmed', 'true')
+        taskLinks.push({ title: 'Источник: учебный чат Telegram', url: new URL(draftSourcePath, window.location.origin).href })
+      }
+      formData.append('links_json', JSON.stringify(taskLinks))
 
       const res = await API.post('/tasks/', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       })
       navigate('/tasks/' + res.data.id)
     } catch (err) {
-      const detail = err.response?.data?.detail
-      setError(Array.isArray(detail) ? detail.map((d) => d.msg).join('; ') : (detail || 'Ошибка создания задачи'))
+      setError(formError(err, 'Не удалось создать задачу. Проверьте заполненные поля и повторите.'))
       setLoading(false)
     }
   }
@@ -109,20 +150,39 @@ export default function TaskCreate() {
   const inputClass = 'w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none'
   const fileClass = 'block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100'
 
+  if (ticket && !draft) return <div className="max-w-2xl mx-auto space-y-2">
+    <h1 className="text-2xl font-bold">Черновик недоступен</h1>
+    <p>Откройте новый черновик из сводки в учебных чатах.</p>
+    <Link className="text-blue-700 underline" to="/study-chat">К учебным чатам</Link>
+  </div>
+
   return (
     <div className="max-w-2xl mx-auto">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-800">Создать задачу</h1>
-        <p className="text-gray-600">Создайте новую задачу для себя или всей группы</p>
+        <Link to="/" className="text-sm text-blue-700 hover:underline">← Задачи</Link>
+        <h1 className="mt-2 text-2xl font-bold text-gray-800">{draft ? 'Черновик задачи из Telegram' : 'Создать задачу'}</h1>
+        {draft ? <>
+          <p className="text-gray-600">Источник: {draft.chatTitle} · {draft.messageId ? `сообщение #${draft.messageId}` : 'сводка'}.</p>
+          <p className="text-sm text-gray-600">Уточните описание, выберите предмет и дедлайн. Задача будет личной и простой, без обращения к внешней модели при создании.</p>
+          <Link className="text-sm text-blue-700 underline" to={draftSourcePath}>Отменить и вернуться к источнику</Link>
+        </> : <>
+          <p className="text-gray-600">Создайте новую задачу для себя или всей группы</p>
+          <Link to="/projects/new" className="mt-2 inline-block text-sm font-medium text-indigo-700 hover:underline">Нужен запуск OpenCode? Создать проект →</Link>
+        </>}
       </div>
 
-      <div className="bg-white border border-gray-200 rounded-lg p-6">
-        <form onSubmit={handleSubmit} className="space-y-5">
-          {error && <div className="text-red-500 text-sm p-3 bg-red-50 rounded">{error}</div>}
+      <div className="bg-white border border-gray-200 rounded-xl p-4 sm:p-5">
+        <form onSubmit={handleSubmit} onChange={(e) => {
+          if (draft && e.target.name !== 'confirm-telegram') setConfirmed(false)
+        }} onInvalid={(e) => {
+          if (e.target.type === 'datetime-local') setError(deadlineHint)
+        }} className="space-y-4">
+          {error && <div role="alert" className="text-red-800 text-sm p-3 bg-red-50 rounded">{error}</div>}
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Название</label>
+            <label htmlFor="task-title" className="block text-sm font-medium text-gray-700 mb-1">Название</label>
             <input
+              id="task-title" name="title" maxLength={200}
               type="text"
               required
               className={inputClass}
@@ -132,7 +192,7 @@ export default function TaskCreate() {
             />
           </div>
 
-          <div>
+          {!draft && <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Тип задачи</label>
             <select
               data-testid="task-type-select"
@@ -154,7 +214,7 @@ export default function TaskCreate() {
             {form.task_type === 'defense' && (
               <p className="text-xs text-gray-500 mt-1">После того как LLM зачтёт отчёт (K_match ≥ 0.6), появятся 5 защитных вопросов: 3 тестовых и 2 открытых. За каждый правильный ответ — +5 рейтинга, нужно минимум 3 правильных.</p>
             )}
-          </div>
+          </div>}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
@@ -196,8 +256,9 @@ export default function TaskCreate() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Описание</label>
+            <label htmlFor="task-description" className="block text-sm font-medium text-gray-700 mb-1">Описание</label>
             <textarea
+              id="task-description" name="description"
               rows={4}
               className={inputClass}
               value={form.description}
@@ -233,8 +294,9 @@ export default function TaskCreate() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Критерии оценивания</label>
+            <label htmlFor="task-criteria" className="block text-sm font-medium text-gray-700 mb-1">Критерии оценивания</label>
             <textarea
+              id="task-criteria" name="criteria"
               rows={3}
               className={inputClass}
               value={form.criteria}
@@ -299,7 +361,7 @@ export default function TaskCreate() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
+            {!draft && <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Область видимости</label>
               <select
                 data-testid="visibility-select"
@@ -321,16 +383,17 @@ export default function TaskCreate() {
                   Личную задачу одобряет только автор (1 одобрение).
                 </p>
               )}
-            </div>
+            </div>}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Дедлайн (обязательно, с точностью до получаса)</label>
-              <input
+            <label htmlFor="task-deadline" className="block text-sm font-medium text-gray-700 mb-1">Дедлайн (обязательно, с точностью до получаса)</label>
+            <input
+                id="task-deadline" name="deadline"
                 type="datetime-local"
                 required
                 step="1800"
                 className={inputClass}
                 value={form.deadline}
-                onChange={(e) => setForm({ ...form, deadline: e.target.value })}
+                onChange={(e) => { checkDeadline(e.target); setForm({ ...form, deadline: e.target.value }) }}
               />
             </div>
           </div>
@@ -364,7 +427,7 @@ export default function TaskCreate() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {!draft && <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Версия промпта создания задачи</label>
               <select data-testid="prompt-creation-select" className={selectClass} value={form.prompt_creation_id} onChange={(e) => setForm({ ...form, prompt_creation_id: e.target.value })}>
@@ -402,13 +465,13 @@ export default function TaskCreate() {
                 ))}
               </select>
             </div>
-          </div>
+          </div>}
 
-          <p className="text-xs text-gray-500 bg-blue-50 border border-blue-100 rounded p-3">
+          {!draft && <p className="text-xs text-gray-500 bg-blue-50 border border-blue-100 rounded p-3">
             Сложность (K_hard) и объём (D) определят LLM (Nemotron 3.5 Super VL) при создании задачи — задавать их вручную не нужно.
-          </p>
+          </p>}
 
-          {loading && (
+          {!draft && loading && (
             <div className="text-sm p-3 bg-blue-50 border border-blue-200 rounded text-blue-800 flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
               <span>
@@ -418,13 +481,18 @@ export default function TaskCreate() {
             </div>
           )}
 
+          {draft && <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" name="confirm-telegram" checked={confirmed} required disabled={loading}
+              onChange={(e) => setConfirmed(e.target.checked)} />
+            Я проверил черновик и подтверждаю создание личной задачи
+          </label>}
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || (!!draft && !confirmed)}
             className="w-full bg-blue-600 text-white py-3 rounded-md hover:bg-blue-700 transition disabled:opacity-60 flex items-center justify-center gap-2"
           >
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
-            {loading ? 'Создаётся… LLM определяет объём и сложность' : 'Создать задачу'}
+            {loading ? 'Сохраняем задачу…' : 'Создать задачу'}
           </button>
         </form>
       </div>

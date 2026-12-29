@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 
-const BASE_URL = 'http://localhost:3000'
+const BASE_URL = process.env.LMS_TEST_URL || 'http://localhost:3000'
 const SUFFIX = String(Date.now()).slice(-6)
 
 test.describe.configure({ mode: 'serial' })

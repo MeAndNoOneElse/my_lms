@@ -1,6 +1,7 @@
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Response
+from pydantic import computed_field
 from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import datetime
@@ -14,8 +15,17 @@ from app.crud import (
 from app.llm import check_submission_with_llm
 from app import schemas, models
 from app.config import settings
+from app.submission_ci import CiStatus, fetch_ci_status, parse_ci_link
 
 router = APIRouter(prefix="/submissions", tags=["submissions"])
+
+
+class SubmissionDetail(schemas.SubmissionOut):
+    @computed_field
+    @property
+    def git_ci_url(self) -> str | None:
+        reference = parse_ci_link(self.git_link)
+        return reference.url if reference else None
 
 
 @router.get("/", response_model=list[schemas.SubmissionOut])
@@ -26,8 +36,7 @@ def list_my_submissions(
     return get_user_submissions(db, current_user.id)
 
 
-@router.get("/{sub_id}", response_model=schemas.SubmissionOut)
-def get_submission_endpoint(
+def _get_visible_submission(
     sub_id: int,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
@@ -45,6 +54,20 @@ def get_submission_endpoint(
         if not eligible:
             raise HTTPException(status_code=403, detail="Чужая сдача")
     return sub
+
+
+@router.get("/{sub_id}", response_model=SubmissionDetail)
+def get_submission_endpoint(sub: models.Submission = Depends(_get_visible_submission)):
+    return sub
+
+
+@router.post("/{sub_id}/ci-status")
+async def check_ci_status(
+    response: Response,
+    sub: models.Submission = Depends(_get_visible_submission),
+) -> dict[str, CiStatus]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"status": await fetch_ci_status(sub.git_link)}
 
 
 @router.post("/{sub_id}/check")
@@ -277,7 +300,7 @@ async def run_llm_check(db, sub_id, task_description, criteria, task_deadline, t
 
 
 # ---------- Простые задачи: реальный балл вводит сам пользователь ----------
-@router.post("/{sub_id}/real-score", response_model=schemas.SubmissionOut)
+@router.post("/{sub_id}/real-score", response_model=SubmissionDetail)
 def set_real_score(
     sub_id: int,
     request: schemas.RealScoreRequest,

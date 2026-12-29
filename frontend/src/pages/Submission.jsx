@@ -3,6 +3,62 @@ import { useParams, useNavigate, Link } from 'react-router-dom'
 import API from '../services/api'
 import { FileText, Link as LinkIcon, Upload, Loader2, CheckCircle, CheckCircle2, AlertCircle, Clock, Clock as ClockIcon, ShieldCheck, XCircle, Trophy, BarChart3 } from 'lucide-react'
 
+const ciStatusLabels = {
+  not_checked: 'не проверено',
+  passed: 'пройдено',
+  failed: 'ошибка',
+  pending: 'ожидается или выполняется',
+  canceled: 'отменено',
+}
+
+function SubmissionCI({ submissionId, gitLink, ciUrl }) {
+  const [status, setStatus] = useState('not_checked')
+  const [checking, setChecking] = useState(false)
+
+  async function checkCI() {
+    setChecking(true)
+    try {
+      const res = await API.post(`/submissions/${submissionId}/ci-status`)
+      setStatus(res.data.status)
+    } catch {
+      setStatus('not_checked')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  return (
+    <section className="mb-6 p-4 bg-white border border-gray-200 rounded-lg">
+      <h3 className="text-sm font-semibold text-gray-700 mb-2">Git и CI</h3>
+      {ciUrl ? (
+        <a href={ciUrl} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 hover:underline break-all">
+          {ciUrl}
+        </a>
+      ) : (
+        <p className="text-sm text-gray-600 break-all">{gitLink}</p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+        <p role="status">CI: {checking ? 'проверяется…' : ciStatusLabels[status] || ciStatusLabels.not_checked}</p>
+        {ciUrl && (
+          <button
+            type="button"
+            disabled={checking}
+            onClick={checkCI}
+            className="bg-blue-600 text-white px-3 py-1.5 rounded hover:bg-blue-700 disabled:opacity-60"
+          >
+            Проверить CI
+          </button>
+        )}
+      </div>
+      <p className="mt-2 text-xs text-gray-500">
+        {ciUrl
+          ? 'Статус доступен, если провайдер показывает проверки без входа. На оценку он не влияет.'
+          : 'Для проверки CI нужна ссылка на коммит с полным SHA, pull request GitHub или merge request GitLab.'}
+      </p>
+    </section>
+  )
+}
+
 export default function Submission() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -251,17 +307,22 @@ export default function Submission() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Ссылка на Git (опц.)</label>
+              <label htmlFor="submission-git-link" className="block text-sm font-medium text-gray-700 mb-1">Ссылка на Git (опц.)</label>
               <div className="relative mt-1">
                 <LinkIcon className="absolute left-3 top-3 w-4 h-4 text-gray-400" />
                 <input
+                  id="submission-git-link"
                   type="url"
                   className="pl-9 w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none"
                   value={gitLink}
                   onChange={(e) => setGitLink(e.target.value)}
-                  placeholder="https://github.com/user/repo"
+                  placeholder="https://github.com/user/repo/pull/123"
+                  aria-describedby="submission-git-link-hint"
                 />
               </div>
+              <p id="submission-git-link-hint" className="mt-1 text-xs text-gray-500">
+                Для проверки CI укажите ссылку на точный коммит (полный SHA), pull request GitHub или merge request GitLab.
+              </p>
             </div>
 
             <div>
@@ -353,6 +414,15 @@ export default function Submission() {
             </div>
           </div>
         </div>
+
+        {submission.git_link && (
+          <SubmissionCI
+            key={`${submission.id}:${submission.git_link}`}
+            submissionId={submission.id}
+            gitLink={submission.git_link}
+            ciUrl={submission.git_ci_url}
+          />
+        )}
 
         {isDone && (
           <div className="mb-6">

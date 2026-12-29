@@ -1,16 +1,12 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import API from '../services/api'
+import { formError, taskStatuses } from '../services/formErrors'
 import { FileText, Clock, Loader2, BookOpen, Compass, Gauge, BarChart3 } from 'lucide-react'
 
 function statusOf(task) {
-  if (task.has_submitted_by_me) {
-    return { label: 'Уже решено', cls: 'bg-gray-100 text-gray-700' }
-  }
-  if (!task.is_approved) {
-    return { label: 'Не одобрено', cls: 'bg-yellow-100 text-yellow-700' }
-  }
-  return { label: 'Можно решить', cls: 'bg-green-100 text-green-700' }
+  const [label, cls] = taskStatuses[task.work_status] || taskStatuses.approval
+  return { label, cls }
 }
 
 function fmtDate(v) {
@@ -22,6 +18,8 @@ function fmtDate(v) {
 export default function TasksPage() {
   const [tasks, setTasks] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [q, setQ] = useState('')
   const [subjects, setSubjects] = useState([])
   const [directions, setDirections] = useState([])
   const [seasons, setSeasons] = useState([])
@@ -30,13 +28,25 @@ export default function TasksPage() {
   const [fVolume, setFVolume] = useState('')
   const [fHard, setFHard] = useState('')
   const [fSeason, setFSeason] = useState('all')
+  const [page, setPage] = useState(1)
+  const listRef = useRef(null)
   const navigate = useNavigate()
+  const PAGE_SIZE = 12
 
   useEffect(() => {
     loadTasks()
   }, [])
 
+  useEffect(() => {
+    setPage(1)
+  }, [q, fSubject, fDirection, fVolume, fHard, fSeason])
+
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [page])
+
   async function loadTasks() {
+    setError('')
     try {
       const [tasksRes, subjectsRes, directionsRes, seasonsRes] = await Promise.all([
         API.get('/tasks/'),
@@ -49,7 +59,7 @@ export default function TasksPage() {
       setDirections(directionsRes.data || [])
       setSeasons(seasonsRes.data || [])
     } catch (e) {
-      console.error(e)
+      setError(formError(e, 'Не удалось загрузить задачи'))
     } finally {
       setLoading(false)
     }
@@ -57,7 +67,8 @@ export default function TasksPage() {
 
   const activeSeason = seasons.find((s) => s.is_active) || null
 
-  const filteredTasks = tasks.filter((task) => {
+  const matchesFilters = (task) => {
+    if (q.trim() && !task.title.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase())) return false
     if (fSubject && String(task.subject_id) !== fSubject) return false
     if (fDirection && String(task.direction_id) !== fDirection) return false
     if (fVolume) {
@@ -77,7 +88,31 @@ export default function TasksPage() {
       }
     }
     return true
+  }
+
+  // Единый блок: родительская задача с подзадачами внутри, а не отдельными карточками.
+  // Блок попадает в выборку, если фильтрам соответствует родитель или любая его подзадача.
+  const tasksById = new Map(tasks.map((t) => [t.id, t]))
+  const childrenByParent = new Map()
+  tasks.forEach((t) => {
+    if (t.parent_task_id && tasksById.has(t.parent_task_id)) {
+      const arr = childrenByParent.get(t.parent_task_id) || []
+      arr.push(t)
+      childrenByParent.set(t.parent_task_id, arr)
+    }
   })
+  const topLevelTasks = tasks.filter((t) => !t.parent_task_id || !tasksById.has(t.parent_task_id))
+  const filteredTasks = topLevelTasks.filter((task) => {
+    if (matchesFilters(task)) return true
+    const children = childrenByParent.get(task.id) || []
+    return children.some((child) => matchesFilters(child))
+  })
+
+  const totalPages = Math.max(1, Math.ceil(filteredTasks.length / PAGE_SIZE))
+  const currentPage = Math.min(page, totalPages)
+  const pagedTasks = filteredTasks.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+  const rangeFrom = filteredTasks.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1
+  const rangeTo = Math.min(filteredTasks.length, currentPage * PAGE_SIZE)
 
   if (loading) return (
     <div className="flex items-center justify-center min-h-[400px]">
@@ -86,16 +121,19 @@ export default function TasksPage() {
   )
 
   return (
-    <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-gray-800">Доступные задачи</h1>
-        <Link to="/tasks/create" className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition">
+    <div className="flex flex-col h-full min-h-0">
+      <div className="flex flex-wrap justify-between items-end gap-3 mb-4 shrink-0">
+        <div><p className="text-xs font-semibold uppercase tracking-widest text-blue-700">Учебная работа</p>
+          <h1 className="text-2xl font-bold text-gray-800">Доступные задачи</h1>
+          <p className="mt-1 text-sm text-gray-600">Задания, подзадачи и проверяемые отчёты.</p></div>
+        <Link to="/tasks/create" className="bg-blue-600 text-white px-3 py-2 text-sm font-semibold rounded-md hover:bg-blue-700 transition">
           + Создать задачу
         </Link>
       </div>
 
-      <div className="bg-white border border-gray-200 rounded-lg p-4 mb-6">
+      <div className="bg-white border border-gray-200 rounded-lg p-3 mb-3 shrink-0">
         <div className="flex flex-wrap gap-2">
+          <input aria-label="Поиск по названию" placeholder="Поиск по названию" value={q} onChange={(e) => setQ(e.target.value)} className="px-3 py-2 border border-gray-300 rounded-md text-sm min-w-0" />
           <select data-testid="filter-subject" className="px-3 py-2 border border-gray-300 rounded-md text-sm" value={fSubject} onChange={(e) => setFSubject(e.target.value)}>
             <option value="">Предмет: любой</option>
             {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
@@ -124,22 +162,25 @@ export default function TasksPage() {
         </div>
       </div>
 
-      {filteredTasks.length === 0 ? (
+      {error ? <div role="alert" className="rounded-lg bg-red-50 p-3 text-red-800">{error} <button className="underline" onClick={loadTasks}>Повторить</button></div>
+        : filteredTasks.length === 0 ? (
         <p className="text-gray-500">Нет задач по выбранным фильтрам.</p>
       ) : (
-        <div className="grid gap-4">
-          {filteredTasks.map((task) => {
+        <>
+        <div ref={listRef} data-testid="task-list-scroll" className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 pr-1 pb-1">
+        <div className="grid grid-cols-1 gap-4">
+          {pagedTasks.map((task) => {
             const st = statusOf(task)
             return (
               <div
                 key={task.id}
                 data-testid="task-card"
-                className="bg-white border border-gray-200 rounded-lg p-5 hover:shadow-md transition cursor-pointer"
+                className="bg-white border border-gray-200 rounded-lg p-5 hover:shadow-md transition cursor-pointer min-w-0"
                 onClick={() => navigate('/tasks/' + task.id)}
               >
                 <div className="flex justify-between items-start mb-2 gap-4">
                   <div className="min-w-0">
-                    <h3 className="text-lg font-bold text-gray-800">{task.title}</h3>
+                    <h3 className="text-lg font-bold text-gray-800 break-words"><Link to={'/tasks/' + task.id} onClick={(e) => e.stopPropagation()} className="hover:underline">{task.title}</Link></h3>
                     <p className="text-gray-600 text-sm truncate">{task.description || 'Без описания'}</p>
                   </div>
                   <span className={'text-xs font-medium px-2 py-1 rounded whitespace-nowrap ' + st.cls}>{st.label}</span>
@@ -161,7 +202,7 @@ export default function TasksPage() {
                   <span className="flex items-center gap-1">
                     <Clock className="w-3 h-3" /> Дедлайн: {fmtDate(task.deadline)}
                   </span>
-                  <span className="flex items-center gap-1">
+                  <span className="flex items-center gap-1 flex-wrap min-w-0 max-w-full">
                     <FileText className="w-3 h-3" /> {task.visibility === 'group' ? 'Группа: ' + (task.group_name || '—') : task.visibility === 'personal' ? 'Личная' : 'Общая'} · одобрено {task.approvals_count}/{task.approvals_needed}
                     {task.task_type === 'live_check' && <span className="ml-1 bg-purple-100 text-purple-700 border border-purple-200 rounded-full px-2 py-0.5 font-medium">🧐 живая проверка</span>}
                     {task.task_type === 'defense' && <span className="ml-1 bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-full px-2 py-0.5 font-medium">🛡️ с защитой</span>}
@@ -169,10 +210,47 @@ export default function TasksPage() {
                     {task.parent_task_id && <span className="ml-1 bg-gray-100 text-gray-600 border border-gray-200 rounded-full px-2 py-0.5 font-medium">подзадача</span>}
                   </span>
                 </div>
+                {(childrenByParent.get(task.id) || []).length > 0 && (
+                  <div className="mt-3 border-t border-gray-100 pt-3" data-testid="subtask-block">
+                    <div className="text-xs font-semibold text-purple-700 mb-1.5">
+                      Подзадачи: {task.subtasks_done ?? 0}/{task.subtasks_count} готово
+                    </div>
+                    <progress aria-label="Прогресс подзадач" className="mb-2 h-1.5 w-full accent-purple-700" max="100" value={task.progress} />
+                    <div className="space-y-1">
+                      {(childrenByParent.get(task.id) || []).map((child) => {
+                        const cst = statusOf(child)
+                        return (
+                          <div
+                            key={child.id}
+                            data-testid="subtask-row"
+                            onClick={(e) => { e.stopPropagation(); navigate('/tasks/' + child.id) }}
+                            className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-gray-50 hover:bg-purple-50 border border-gray-100 rounded-lg px-3 py-2 cursor-pointer min-w-0"
+                          >
+                            <Link to={'/tasks/' + child.id} onClick={(e) => e.stopPropagation()} className="text-sm font-medium text-gray-800 break-words flex-1 min-w-0 hover:underline">{child.title}</Link>
+                            <span className="text-xs text-gray-500">D: {child.d ?? '—'} · K_hard: {child.k_hard ?? '—'}</span>
+                            <span className={'text-xs font-medium px-2 py-0.5 rounded whitespace-nowrap ' + cst.cls}>{cst.label}</span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )
           })}
         </div>
+        </div>
+        <div className="shrink-0 pt-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm text-gray-600" data-testid="tasks-range">Показано {rangeFrom}–{rangeTo} из {filteredTasks.length}</span>
+          <div className="flex items-center gap-2">
+            <button type="button" data-testid="tasks-prev-page" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}
+              className="text-sm bg-white border border-gray-300 px-3 py-1.5 rounded hover:bg-gray-50 disabled:opacity-40">Назад</button>
+            <span className="text-sm text-gray-700">Страница {currentPage} / {totalPages}</span>
+            <button type="button" data-testid="tasks-next-page" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}
+              className="text-sm bg-white border border-gray-300 px-3 py-1.5 rounded hover:bg-gray-50 disabled:opacity-40">Далее</button>
+          </div>
+        </div>
+        </>
       )}
     </div>
   )

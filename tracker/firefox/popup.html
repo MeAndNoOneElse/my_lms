@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Локальный трекер Firefox</title><link rel="stylesheet" href="popup.css"><script src="popup.js" defer></script></head>
+<body><main>
+<p id="blocked" hidden></p><h1>Временный допуск</h1><p id="status">Проверяем связь с трекером…</p>
+<form id="video-form"><label for="video-url">Прямая ссылка на видео</label><input id="video-url" type="url" placeholder="https://…" required>
+<label for="minutes">Минуты вручную (если сайт не отдаёт длительность)</label><input id="minutes" type="number" min="1" max="240" placeholder="По длительности ролика">
+<button id="open">Открыть видео на это время</button></form>
+<p id="message" role="status"></p><a id="dashboard" target="_blank" rel="noopener">Открыть локальную статистику</a>
+<details id="settings"><summary>Подключение трекера</summary>
+<form id="connect-form"><label for="port">Локальный порт</label><input type="number" min="1024" max="65535" id="port" value="18085" required>
+<label for="token">Ключ из панели трекера</label><input id="token" type="password" autocomplete="off" required><button>Подключить Firefox</button></form>
+</details></main></body></html>

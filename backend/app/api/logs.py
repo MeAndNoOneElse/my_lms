@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Query
+import json
 from typing import Optional
 from sqlalchemy.orm import Session
 from typing import List
@@ -21,5 +22,16 @@ def list_logs(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    # Логи видны всем участникам (прозрачность); фильтры: тип запроса, пользователь, поиск по промпту/ответу
-    return get_llm_logs(db, skip=skip, limit=limit, kind=kind, user_id=user_id, q=q)
+    if user_id is not None and user_id != current_user.id:
+        return []
+    logs = get_llm_logs(db, skip=skip, limit=limit, kind=kind, user_id=current_user.id, q=q)
+    result = []
+    for row in logs:
+        data = schemas.LLMLogOut.model_validate(row)
+        if row.kind == "task_creation":
+            # Historical calibration could include descriptions of private tasks
+            # from other authors. Never expose raw creation prompts/answers.
+            data.prompt = "Данные калибровки скрыты"
+            data.response = json.dumps({"D": row.score}) if row.score is not None else None
+        result.append(data)
+    return result

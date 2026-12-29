@@ -6,13 +6,19 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview --host 127.0.0.1",
+    "test:projects": "playwright test tests/projects_and_tasks.spec.js --workers=1",
+    "test:tracker": "playwright test tests/tracker_activity.spec.js --workers=1",
+    "test:education": "playwright test tests/education_integrations.spec.js --workers=1",
+    "test:week": "playwright test tests/study_week.spec.js --workers=1",
+    "test:calendar": "playwright test tests/calendar_integrations.spec.js --workers=1"
   },
   "dependencies": {
     "axios": "^1.7.7",
     "clsx": "^2.1.1",
     "lucide-react": "^0.456.0",
     "playwright": "^1.65.2",
+    "qrcode": "1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.0",

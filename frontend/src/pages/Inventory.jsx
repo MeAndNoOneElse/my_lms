@@ -44,6 +44,21 @@ export default function Inventory() {
     }
   }
 
+  // Группировка одинаковых предметов/коробок: одна карточка на вид со счётчиком (действия — по первому экземпляру)
+  const groupedBoxes = Object.values(unopenedBoxes.reduce((acc, box) => {
+    const key = String(box.box_id || box.box_name)
+    if (!acc[key]) acc[key] = { representative: box, count: 0 }
+    acc[key].count += 1
+    return acc
+  }, {}))
+  const activeItemGroups = Object.values(items.filter((i) => i.is_active).reduce((acc, item) => {
+    const key = item.item_code || ('item-' + item.item_id)
+    if (!acc[key]) acc[key] = { representative: item, count: 0 }
+    acc[key].count += 1
+    return acc
+  }, {}))
+  const activeItemsTotal = items.filter((i) => i.is_active).length
+
   async function applyItem(itemId, targetType, targetId) {
     setError('')
     try {
@@ -82,7 +97,7 @@ export default function Inventory() {
 
     const request = API.post('/shop/boxes/open', { user_box_id: boxId })
     // Анимация открытия идёт параллельно запросу — результат показываем после неё
-    const delay = new Promise((resolve) => setTimeout(resolve, 2800))
+    const delay = new Promise((resolve) => setTimeout(resolve, 3400))
     try {
       const [res] = await Promise.all([request, delay])
       setRouletteResult(res.data)
@@ -117,7 +132,7 @@ export default function Inventory() {
           <div className="flex items-center justify-between mb-6">
             <div>
               <h2 className="text-lg font-bold text-gray-800 flex items-center gap-2">
-                <Watch className="w-5 h-5 text-amber-600" /> Коробки (' + unopenedBoxes.length + ')
+                <Watch className="w-5 h-5 text-amber-600" /> Коробки ({unopenedBoxes.length})
               </h2>
               <p className="text-sm text-gray-500">Купите коробки в магазине и открывайте их здесь</p>
             </div>
@@ -131,7 +146,7 @@ export default function Inventory() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {unopenedBoxes.map((box) => (
+              {groupedBoxes.map(({ representative: box, count: boxCount }) => (
                 <div
                   key={box.id}
                   className={
@@ -163,11 +178,14 @@ export default function Inventory() {
                     }>
                       Ур. {box.box_level}
                     </span>
+                    {boxCount > 1 && (
+                      <span data-testid="box-count" className="text-xs font-bold bg-amber-500 text-white rounded-full px-2 py-0.5">×{boxCount}</span>
+                    )}
                   </div>
                   <h3 className="text-sm font-semibold text-gray-800 mb-1">{box.box_name}</h3>
                   <p className="text-xs text-gray-500 mb-3">Нажмите чтобы посмотреть содержимое</p>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs text-gray-400">ID #{box.id}</span>
+                    <span className="text-xs text-gray-400">{boxCount > 1 ? `Всего: ${boxCount} шт.` : `ID #${box.id}`}</span>
                     <button
                       onClick={(e) => {
                         e.stopPropagation()
@@ -186,10 +204,10 @@ export default function Inventory() {
 
         <div className="bg-white border border-gray-200 rounded-lg p-6">
           <h2 className="text-lg font-bold text-gray-800 mb-6 flex items-center gap-2">
-            <AlertCircle className="w-5 h-5 text-gray-600" /> Предметы (' + items.filter((i) => i.is_active).length + ')
+            <AlertCircle className="w-5 h-5 text-gray-600" /> Предметы ({activeItemsTotal} шт. · {activeItemGroups.length} видов)
           </h2>
 
-          {items.filter((i) => i.is_active).length === 0 ? (
+          {activeItemGroups.length === 0 ? (
             <div className="bg-gray-50 rounded-xl p-8 text-center border border-gray-100">
               <Package className="w-12 h-12 text-gray-300 mx-auto mb-3" />
               <p className="text-gray-500">Предметов пока нет</p>
@@ -197,7 +215,7 @@ export default function Inventory() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {items.filter((i) => i.is_active).map((item) => (
+              {activeItemGroups.map(({ representative: item, count: itemCount }) => (
                 <div
                   key={item.id}
                   className={
@@ -205,7 +223,10 @@ export default function Inventory() {
                     (item.is_active ? 'border-green-200 bg-green-50' : 'bg-white')
                   }
                 >
-                  <div className="flex items-start gap-3">
+                  <div className="flex items-start gap-3 relative">
+                    {itemCount > 1 && (
+                      <span data-testid="item-count" className="absolute -top-3 -right-2 bg-amber-500 text-white text-xs font-bold rounded-full px-2 py-0.5 shadow">×{itemCount}</span>
+                    )}
                     <div className="w-10 h-10 rounded-lg bg-gray-100 flex items-center justify-center">
                       {item.item_type === 'cosmetic' && <span className="text-2xl">🎨</span>}
                       {item.item_type === 'boost' && <span className="text-2xl">⚡</span>}
@@ -216,7 +237,7 @@ export default function Inventory() {
                       {item.item_type === 'other' && <span className="text-2xl">📦</span>}
                     </div>
                     <div className="flex-1">
-                      <div className="font-medium text-gray-800">{item.item_name}</div>
+                      <div className="font-medium text-gray-800">{item.item_name}{itemCount > 1 && <span className="text-gray-400 font-normal"> · {itemCount} шт.</span>}</div>
                       <div className="text-xs text-gray-500 mt-1">{item.item_type}</div>
                       {item.is_active && item.item_code === 'deadline_extend' && (
                         <>
@@ -325,23 +346,31 @@ export default function Inventory() {
 
             <div className="flex flex-col items-center justify-center min-h-[300px]">
               {isSpinning && (
-                <div className="relative text-center">
-                  <div className="flex items-center justify-center min-h-[200px]">
-                    <div className="animate-bounce">
-                      <Package className="w-24 h-24 text-amber-500" />
+                <div className="relative text-center" data-testid="box-opening">
+                  <div className="relative flex items-center justify-center min-h-[220px] w-72 mx-auto">
+                    <div
+                      className="box-rays absolute w-64 h-64 rounded-full"
+                      style={{ background: 'repeating-conic-gradient(from 0deg, rgba(245,158,11,0.35) 0deg 12deg, rgba(245,158,11,0) 12deg 28deg)' }}
+                    />
+                    <div
+                      className="box-flash absolute w-56 h-56 rounded-full pointer-events-none"
+                      style={{ background: 'radial-gradient(circle, rgba(255,255,255,0.98) 0%, rgba(253,224,171,0.85) 45%, rgba(253,224,171,0) 72%)' }}
+                    />
+                    <div className="box-shake relative z-10">
+                      <span className="box-spinup inline-block text-[110px] leading-none drop-shadow-2xl">📦</span>
                     </div>
                   </div>
                   <div className="w-48 h-2 bg-gray-200 rounded-full overflow-hidden mx-auto">
-                    <div className="h-full bg-amber-500 animate-pulse" style={{ width: '70%' }} />
+                    <div className="h-full bg-amber-500 animate-pulse" style={{ width: '85%' }} />
                   </div>
-                  <p className="mt-4 text-sm font-medium text-gray-600 animate-pulse">Открываем коробку… Крутим рулетку…</p>
+                  <p className="mt-4 text-sm font-medium text-gray-600 animate-pulse">Открываем коробку… трясётся и раскручивается!</p>
                 </div>
               )}
 
               {!isSpinning && rouletteResult && (
-                <div className="flex flex-col items-center justify-center min-h-[200px] text-center">
+                <div className="flex flex-col items-center justify-center min-h-[200px] text-center" data-testid="box-reward">
                   <div className={
-                    'w-20 h-20 rounded-full flex items-center justify-center shadow-2xl border-4 text-2xl ' +
+                    'reward-pop w-20 h-20 rounded-full flex items-center justify-center shadow-2xl border-4 text-2xl ' +
                     (rouletteResult.item_id || rouletteResult.won_coins || rouletteResult.won_currency_code ? 'bg-green-100 border-green-300 text-green-600' : 'bg-blue-100 border-blue-300 text-blue-600')
                   }>
                     {rouletteResult.won_coins ? '🪙' : rouletteResult.won_currency_code ? '🎁' : rouletteResult.item_id ? '🎁' : '📦'}

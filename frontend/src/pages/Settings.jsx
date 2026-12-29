@@ -1,8 +1,14 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import API from '../services/api'
 import { Settings as SettingsIcon, AlertCircle, CheckCircle, Plus, BookOpen, Compass, Trash2 } from 'lucide-react'
+import { TelegramLogin } from '../components/TelegramLogin'
+import TelegramDigest from '../components/TelegramDigest'
+import GoogleConnect from '../components/GoogleConnect'
+import ItmoConnection from '../components/ItmoConnection'
 
 export default function Settings() {
+  const [telegramVersion, setTelegramVersion] = useState(0)
+  const refreshDigest = useCallback(() => setTelegramVersion(value => value + 1), [])
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [subjects, setSubjects] = useState([])
@@ -88,12 +94,24 @@ export default function Settings() {
         <h1 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
           <SettingsIcon className="w-5 h-5 text-blue-600" /> Настройки
         </h1>
-        <p className="text-sm text-gray-500 mt-1">Справочники предметов и направлений — общие для всех пользователей, выбираются при создании задачи.</p>
+        <p className="text-sm text-gray-500 mt-1">Подключения аккаунта и общие учебные справочники.</p>
       </div>
 
       {error && <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded text-red-700 text-sm flex items-center gap-2"><AlertCircle className="w-4 h-4 shrink-0" />{error}</div>}
       {success && <div className="mb-4 p-3 bg-green-50 border border-green-200 rounded text-green-700 text-sm flex items-center gap-2"><CheckCircle className="w-4 h-4 shrink-0" />{success}</div>}
 
+      <details open className="mb-4 rounded-lg border bg-white p-4">
+        <summary className="cursor-pointer font-semibold">Аккаунт и интеграции</summary>
+        <div className="mt-3 space-y-3">
+          <TelegramLogin mode="link" onLinkChange={refreshDigest} />
+          <TelegramDigest refreshKey={telegramVersion} />
+          <GoogleConnect />
+          <ItmoConnection />
+        </div>
+      </details>
+      <details className="rounded-lg border bg-white p-4">
+        <summary className="cursor-pointer font-semibold">Учебные справочники</summary>
+        <p className="mb-3 mt-2 text-sm text-gray-500">Предметы и направления общие для всех пользователей и используются при создании задач.</p>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white border border-gray-200 rounded-lg p-5">
           <h2 className="text-lg font-bold text-gray-800 mb-3 flex items-center gap-2">
@@ -175,6 +193,7 @@ export default function Settings() {
           </form>
         </div>
       </div>
+      </details>
     </div>
   )
 }

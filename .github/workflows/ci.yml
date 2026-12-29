@@ -27,6 +27,8 @@ jobs:
         run: pip install -r backend/requirements.txt
       - name: Compile Python sources
         run: python -m compileall -q backend/app backend/alembic
+      - name: Test local project runner without OpenCode
+        run: PYTHONPATH=backend python -m unittest discover -s backend/tests -v
 
   frontend:
     name: Frontend — сборка

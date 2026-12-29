@@ -1,9 +1,9 @@
+from datetime import UTC, datetime
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import jwt
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.database import get_db
 from app.core.security import decode_token
 from app.models import User
@@ -33,4 +33,13 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Пользователь не найден",
         )
+    try:
+        issued = datetime.fromisoformat(payload["issued_at"])
+        created = user.created_at
+        if issued.tzinfo is None or created is None or issued < (
+            created if created.tzinfo is not None else created.replace(tzinfo=UTC)
+        ):
+            raise ValueError()
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="Сессия устарела. Войдите снова.") from None
     return user

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import API from '../services/api'
 import { useAuth } from '../context/AuthContext'
@@ -38,6 +38,8 @@ export default function Shop() {
   const [loading, setLoading] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [purchaseAnim, setPurchaseAnim] = useState(null) // {icon, title, subtitle}
+  const purchaseTimer = useRef(null)
 
   async function loadData() {
     setLoading(true)
@@ -79,11 +81,35 @@ export default function Shop() {
     return c ? c.fallbackPrice : 0
   }
 
+  function iconForItem(item) {
+    if (!item) return '📦'
+    if (item.type === 'cosmetic') return '🎨'
+    if (item.type === 'boost') return '⚡'
+    if (item.type === 'strike_freeze') return '❄️'
+    if (item.type === 'deadline_extend') return '📅'
+    if (item.type === 'shield') return '🛡️'
+    if (item.type === 'second_chance') return '🔁'
+    return '📦'
+  }
+
+  function showPurchase(icon, title, subtitle) {
+    if (purchaseTimer.current) clearTimeout(purchaseTimer.current)
+    setPurchaseAnim({ icon, title, subtitle })
+    purchaseTimer.current = setTimeout(() => setPurchaseAnim(null), 3200)
+  }
+
+  function closePurchase() {
+    if (purchaseTimer.current) clearTimeout(purchaseTimer.current)
+    setPurchaseAnim(null)
+  }
+
   async function buyItem(itemId) {
     setError('')
     try {
       const res = await API.post('/shop/items/buy', { item_id: itemId })
       setMessage('Куплен предмет: ' + (res.data.item_name || 'предмет') + '. Он появится в Хранилище.')
+      const boughtItem = items.find((i) => i.id === itemId)
+      showPurchase(iconForItem(boughtItem), 'Куплен предмет', res.data.item_name || boughtItem?.name || 'Предмет добавлен в хранилище')
       loadData()
     } catch (err) {
       setError(err.response?.data?.detail || 'Недостаточно монет или ошибка покупки')
@@ -95,6 +121,8 @@ export default function Shop() {
     try {
       const res = await API.post('/shop/boxes/buy', { box_id: boxId })
       setMessage('Куплена коробка: ' + (res.data.box_name || 'коробка') + '. Откройте её в Хранилище.')
+      const boughtBox = boxes.find((b) => b.id === boxId)
+      showPurchase('📦', 'Куплена коробка', (res.data.box_name || boughtBox?.name || 'Коробка') + ' — откройте её в Хранилище')
       loadData()
     } catch (err) {
       setError(err.response?.data?.detail || 'Недостаточно монет или ошибка покупки')
@@ -106,6 +134,8 @@ export default function Shop() {
     try {
       const res = await API.post('/shop/currency/buy', { currency: code, amount: 1 })
       setMessage('Куплено: ' + code + ' ×1. Баланс: ' + res.data.balance + ', монет осталось: ' + res.data.coins)
+      const cur = CURRENCIES.find((c) => c.code === code)
+      showPurchase(cur ? cur.icon : '🎁', 'Куплено', (cur ? cur.label : code) + ' ×1 · баланс: ' + res.data.balance)
       loadData()
     } catch (err) {
       setError(err.response?.data?.detail || 'Не удалось купить реальную валюту')
@@ -173,7 +203,7 @@ export default function Shop() {
         за монеты покупаются коробки, дорогие предметы и реальная валюта (шоколадки, козинаки, какао).
       </p>
 
-      {message && (
+      {message && !purchaseAnim && (
         <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded text-blue-700 text-sm flex items-center gap-2">
           <CheckCircle className="w-4 h-4 shrink-0" /> {message}
         </div>
@@ -339,10 +369,15 @@ export default function Shop() {
             <p className="text-xs text-gray-500">Предметов нет</p>
           ) : (
             <ul className="space-y-2">
-              {myItems.filter((i) => i.is_active).map((ui) => (
-                <li key={ui.id} className="flex justify-between items-center text-xs">
-                  <span>{ui.item_name}</span>
-                  <span className="text-gray-400">{ui.is_active ? 'Активно' : 'Использовано'}</span>
+              {Object.entries(myItems.filter((i) => i.is_active).reduce((acc, ui) => {
+                const key = ui.item_code || ui.item_name
+                if (!acc[key]) acc[key] = { name: ui.item_name, count: 0 }
+                acc[key].count += 1
+                return acc
+              }, {})).map(([key, g]) => (
+                <li key={key} className="flex justify-between items-center text-xs">
+                  <span>{g.name}{g.count > 1 && <span className="ml-1 bg-amber-100 text-amber-800 border border-amber-200 rounded-full px-1.5 py-0.5 font-bold">×{g.count}</span>}</span>
+                  <span className="text-gray-400">Активно</span>
                 </li>
               ))}
             </ul>
@@ -353,6 +388,44 @@ export default function Shop() {
           </div>
         </div>
       </div>
+
+      {purchaseAnim && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 backdrop-blur-sm"
+          data-testid="purchase-animation"
+          onClick={closePurchase}
+        >
+          <div
+            className="purchase-pop relative bg-white rounded-2xl shadow-2xl w-full max-w-sm p-8 m-4 border border-amber-200 text-center overflow-visible"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="relative w-28 h-28 mx-auto mb-4 flex items-center justify-center">
+              <span className="purchase-ring absolute inset-0 rounded-full border-4 border-amber-400" />
+              <span className="purchase-ring absolute inset-0 rounded-full border-2 border-amber-300" style={{ animationDelay: '0.25s' }} />
+              {['✨', '⭐', '✨', '🎉', '⭐', '✨'].map((sp, i) => (
+                <span
+                  key={i}
+                  className="sparkle absolute text-lg"
+                  style={{ left: `${12 + i * 15}%`, top: `${55 + (i % 3) * 10}%`, animationDelay: `${0.15 + i * 0.12}s` }}
+                >
+                  {sp}
+                </span>
+              ))}
+              <span className="purchase-bounce text-7xl">{purchaseAnim.icon}</span>
+            </div>
+            <div className="text-xl font-bold text-gray-800">{purchaseAnim.title}</div>
+            <p className="text-sm text-gray-600 mt-1 mb-5">{purchaseAnim.subtitle}</p>
+            <div className="flex gap-2 justify-center">
+              <Link to="/inventory" onClick={closePurchase} className="bg-amber-500 text-white px-4 py-2 rounded-xl hover:bg-amber-600 text-sm font-medium">
+                В хранилище →
+              </Link>
+              <button type="button" data-testid="purchase-close" onClick={closePurchase} className="bg-gray-100 border border-gray-200 text-gray-700 px-4 py-2 rounded-xl hover:bg-gray-200 text-sm">
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

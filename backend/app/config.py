@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -14,6 +15,29 @@ class Settings(BaseSettings):
     SEED_DEMO_USERS: bool = False
     SEED_ADMIN_USERNAME: str = ""
     SEED_ADMIN_PASSWORD: str = ""
+    # disabled | mock (no subprocess, no network) | opencode
+    PROJECT_RUNNER_MODE: str = "disabled"
+    PROJECT_RUNNER_CONFIG: str = ""
+    TELEGRAM_LOGIN_ENABLED: bool = False
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_BOT_USERNAME: str = ""
+    GOOGLE_OAUTH_ENABLED: bool = False
+    GOOGLE_OAUTH_CLIENT_ID: str = ""
+    GOOGLE_OAUTH_CLIENT_SECRET: str = ""
+    GOOGLE_OAUTH_REDIRECT_URI: str = ""
+    GOOGLE_CALENDAR_TOKEN_KEY: str = ""
+    ITMO_OAUTH_CLIENT_ID: str = ""
+    ITMO_OAUTH_REDIRECT_URI: str = ""
+    ITMO_SCHEDULE_CONTRACT_REF: str = ""
+    ITMO_RECORD_BOOK_CONTRACT_REF: str = ""
+    STUDY_CHAT_BOT_ENABLED: bool = False
+    STUDY_CHAT_OLLAMA_ENABLED: bool = False
+
+    @field_validator("GOOGLE_OAUTH_ENABLED", mode="before")
+    @classmethod
+    def empty_google_flag_is_disabled(cls, value):
+        return False if value == "" else value
+
     SYSTEM_PROMPT: str = (
         "Ты — опытный ментор и проверяющий в LMS-соревновании «Semester League». "
         "Оцени отчёт участника по задаче и её критериям. Объём (D) НЕ оценивай и НЕ возвращай: "

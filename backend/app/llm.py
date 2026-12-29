@@ -190,6 +190,8 @@ async def determine_task_complexity(
     past_tasks — список прошлых задач с описанием и сложностью D для калибровки.
     subject_name / direction_name — предмет и направление задачи.
     """
+    if not settings.OPENROUTER_API_KEY:
+        return {"error": "Анализ LLM не настроен", "d": None, "k_hard": 1.0}
     if prompt_version is None:
         prompt_version = settings.PROMPT_VERSION
 

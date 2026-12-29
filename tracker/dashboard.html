@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Локальный трекер</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<main>
+  <header class="mast"><div><p class="eyebrow">ЛИЧНАЯ АНАЛИТИКА · LOOPBACK</p><h1>Активность ПК</h1><p>Время активных приложений и вкладок Firefox. Заголовки окон и история URL не сохраняются.</p></div><button id="pause" type="button">Приостановить учёт</button></header>
+  <p id="message" role="status" hidden></p>
+  <section id="locked"><h2>Ключ владельца</h2>
+    <p>Получите ключ в локальном терминале: <code>python -m tracker --print-panel-key</code>. Для демонстрации добавьте <code>--data tracker-demo</code>.</p>
+    <form id="panel-form"><label for="panel-key">Ключ панели</label><input id="panel-key" type="password" autocomplete="off" required><button>Открыть панель</button></form>
+  </section>
+  <div id="unlocked" hidden>
+  <div class="status"><span id="desktop">Загрузка…</span><span id="firefox"></span><span id="sync-status"></span></div>
+  <div class="toolbar"><label>Период <select id="days"><option value="1">Сегодня</option><option value="7" selected>7 дней</option><option value="30">30 дней</option></select></label></div>
+  <div class="cards">
+    <section><h2>Приложения</h2><p class="total" id="app-total"></p><ol id="apps"></ol></section>
+    <section><h2>Вкладки Firefox</h2><p class="total" id="site-total"></p><ol id="sites"></ol></section>
+  </div>
+  <section><h2>По дням</h2><table><thead><tr><th>Дата</th><th>Приложения</th><th>Firefox</th></tr></thead><tbody id="daily"></tbody></table></section>
+  <div class="cards">
+    <section><h2>Firefox и ограничения</h2>
+      <p>Установите расширение, вставьте ключ в его настройки. Для видео откройте расширение и вставьте прямую ссылку.</p>
+      <button id="show-key" type="button">Показать ключ Firefox</button><p id="key" hidden></p>
+      <details><summary>Редактировать группы сайтов</summary>
+        <p>Одна строка на группу: <code>Название: домен1, домен2</code>. Поддомены блокируются автоматически.</p>
+        <form id="groups-form"><label for="groups">Группы блокировки</label><textarea id="groups" rows="5" spellcheck="false"></textarea><button>Сохранить группы</button></form>
+      </details>
+    </section>
+    <section><h2>Синхронизация с LMS</h2>
+      <p>Только названия приложений, домены и суммарное время по дням. Ключ выдаётся в разделе «Активность ПК».</p>
+      <form id="sync-form"><label for="origin">Адрес LMS</label><input id="origin" placeholder="http://127.0.0.1:13000" required>
+        <label for="sync-key">Ключ синхронизации</label><input id="sync-key" type="password" autocomplete="off" required>
+        <div class="actions"><button>Подключить</button><button type="button" id="sync-now">Отправить сейчас</button><button type="button" id="sync-off">Отключить</button></div>
+      </form>
+    </section>
+  </div>
+  </div>
+</main>
+</body></html>

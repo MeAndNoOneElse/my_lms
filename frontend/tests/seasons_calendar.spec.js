@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 
-const BASE_URL = 'http://localhost:3000'
+const BASE_URL = process.env.LMS_TEST_URL || 'http://localhost:3000'
 const SUFFIX = String(Date.now()).slice(-6)
 
 test.describe.configure({ mode: 'serial' })
@@ -11,7 +11,7 @@ async function login(page, username, password) {
   await page.fill('input[type="password"]', password)
   await page.click('button[type="submit"]')
   await page.waitForURL(BASE_URL + '/')
-  await expect(page.locator('h1:has-text("Semester League")')).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Основная навигация' })).toBeVisible()
 }
 
 function deadlineThisMonth(day, hour, minute) {
@@ -43,6 +43,7 @@ test.describe('Удаление справочников, фильтры, сез
 
     // Хранилища в настройках больше нет
     await expect(page.locator('text=Хранилище предметов магазина')).toHaveCount(0)
+    await page.getByText('Учебные справочники', { exact: true }).click()
 
     await page.fill('input[placeholder="Новый предмет"]', tempSubject)
     await page.click('button:has-text("Создать предмет")')
@@ -225,7 +226,7 @@ test.describe('Удаление справочников, фильтры, сез
     await login(page, 'testuser', 'testpass123')
     await page.goto(BASE_URL + '/calendar')
     await page.waitForLoadState('networkidle')
-    await expect(page.locator('h1:has-text("Календарь задач")')).toBeVisible()
+    await expect(page.getByRole('heading', { name: /^Календарь/ })).toBeVisible()
 
     const taskBtn = page.locator('button:has-text("' + taskTitle + '")').first()
     await expect(taskBtn).toBeVisible({ timeout: 30000 })

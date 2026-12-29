@@ -14,15 +14,19 @@ config = context.config
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Startup runs migrations in-process; retain application and access loggers.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # add your model's MetaData object here
 # for 'autogenerate' support
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from app.database import Base  # noqa: E402
+from app.config import settings  # noqa: E402
 from app import models  # noqa: E402,F401 — импортируем все модели, иначе autogenerate видит пустую metadata
+from app.api import google_calendar  # noqa: E402,F401 — таблицы Google OAuth принадлежат модулю
 
 target_metadata = Base.metadata
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
@@ -61,6 +65,13 @@ def run_migrations_online() -> None:
     and associate a connection with the context.
 
     """
+    supplied = config.attributes.get("connection")
+    if supplied is not None:
+        context.configure(connection=supplied, target_metadata=target_metadata)
+        with context.begin_transaction():
+            context.run_migrations()
+        return
+
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",

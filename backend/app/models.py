@@ -117,6 +117,7 @@ class Task(Base):
     task_type = Column(String(20), default="normal", nullable=False)  # normal | simple | defense
     group_id = Column(Integer, ForeignKey("groups.id"), nullable=True)  # группа: видимость через группу (visibility хранится personal)
     parent_task_id = Column(Integer, ForeignKey("tasks.id"), nullable=True)  # подзадача командной задачи
+    dependency_ids = Column(JSON, nullable=True)
     is_team = Column(Boolean, default=False, nullable=False)  # командная родительская задача
     prompt_version_ids = Column(JSON, nullable=True, default=dict)  # {"task_creation": id, "submission_check": id, ...}
     group = relationship("Group")
@@ -194,6 +195,45 @@ class Task(Base):
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id = Column(String(36), primary_key=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    group_id = Column(Integer, ForeignKey("groups.id", ondelete="SET NULL"), nullable=True, index=True)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=False)
+    criteria = Column(Text, nullable=False)
+    workspace = Column(String(64), nullable=False)
+    model = Column(String(160), nullable=False)
+    mode = Column(String(12), nullable=False)
+    binding = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ProjectJob(Base):
+    __tablename__ = "project_jobs"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(String(36), ForeignKey("projects.id"), nullable=False, index=True)
+    workspace = Column(String(64), nullable=False)
+    session_id = Column(String(36), nullable=False)
+    provider_session_id = Column(String(128), nullable=True)
+    status = Column(String(20), nullable=False, index=True)
+    requested = Column(String(12), nullable=True)
+    progress = Column(Integer, nullable=False, default=0)
+    events = Column(JSON, nullable=False, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    finished_at = Column(DateTime, nullable=True)
+
+
+Index("uq_project_jobs_active_project", ProjectJob.project_id, unique=True,
+      sqlite_where=ProjectJob.status.in_(("queued", "running")))
+Index("uq_project_jobs_active_workspace", ProjectJob.workspace, unique=True,
+      sqlite_where=ProjectJob.status.in_(("queued", "running")))
+Index("uq_project_real_workspace", Project.workspace, unique=True, sqlite_where=Project.mode == "opencode")
 
 
 class TaskApproval(Base):

@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import API from '../services/api'
 import { useAuth } from '../context/AuthContext'
 import { User, Lock, ArrowRight } from 'lucide-react'
+import { TelegramLogin } from '../components/TelegramLogin'
+import { GoogleSignIn } from '../components/GoogleConnect'
 
 export default function Login() {
   const [username, setUsername] = useState('')
@@ -65,6 +67,8 @@ export default function Login() {
             <ArrowRight className="w-4 h-4" /> Войти
           </button>
         </form>
+        <TelegramLogin onLogin={(token) => { login(token); navigate('/') }} />
+        <GoogleSignIn />
         <p className="mt-6 text-center text-sm text-gray-600">
           Нет аккаунта? <a href="/register" className="text-blue-600 hover:underline">Зарегистрироваться</a>
         </p>

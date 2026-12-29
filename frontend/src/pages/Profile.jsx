@@ -223,6 +223,7 @@ function ProfileView({ userId }) {
           <span className="bg-orange-50 border border-orange-200 rounded-lg px-3 py-1.5 text-sm font-medium text-orange-600">🥜 Козинаки: {u.kozinaki ?? 0}</span>
           <span className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 text-sm font-medium text-amber-700">☕ Какао: {u.cocoa ?? 0}</span>
         </div>
+        {isMine && <Link to="/profile" className="mt-4 inline-block text-sm font-medium text-blue-700 hover:underline">История сдач</Link>}
       </div>
 
       {isMine && (

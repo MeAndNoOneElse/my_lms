@@ -137,7 +137,7 @@ def get_past_tasks_for_calibration(db: Session, limit: int = 10) -> List[Task]:
     """Возвращает прошедшие задачи с определённой сложностью D для калибровки LLM."""
     return (
         db.query(Task)
-        .filter(Task.d.isnot(None))
+        .filter(Task.d.isnot(None), Task.visibility == TaskVisibility.PUBLIC, Task.group_id.is_(None))
         .order_by(desc(Task.created_at))
         .limit(limit)
         .all()
@@ -148,7 +148,7 @@ def get_task(db: Session, task_id: int) -> Optional[Task]:
     return db.query(Task).options(joinedload(Task.author), joinedload(Task.subject), joinedload(Task.direction)).filter(Task.id == task_id).first()
 
 
-def create_task(db: Session, task: schemas.TaskCreate, author_id: int, task_file_path: str = None, criteria_file_path: str = None, description_file_path: str = None, k_hard: float = 1.0) -> Task:
+def create_task(db: Session, task: schemas.TaskCreate, author_id: int, task_file_path: str = None, criteria_file_path: str = None, description_file_path: str = None, k_hard: float = 1.0, *, commit=True) -> Task:
     visibility = task.visibility
     if isinstance(visibility, str):
         visibility = TaskVisibility(visibility)
@@ -164,6 +164,8 @@ def create_task(db: Session, task: schemas.TaskCreate, author_id: int, task_file
         direction_id=task.direction_id,
         links=[l.model_dump() if hasattr(l, 'model_dump') else l for l in (task.links or [])],
         task_type=(task.task_type or "normal"),
+        group_id=task.group_id,
+        is_team=task.is_team,
         author_id=author_id,
         task_file_path=task_file_path,
         criteria_file_path=criteria_file_path,
@@ -173,12 +175,14 @@ def create_task(db: Session, task: schemas.TaskCreate, author_id: int, task_file
         approvals_needed=1 if visibility == TaskVisibility.PERSONAL else 3,
     )
     db.add(db_task)
-    db.commit()
-    db.refresh(db_task)
+    db.flush()
+    if commit:
+        db.commit()
+        db.refresh(db_task)
     return db_task
 
 
-def update_task(db: Session, task_id: int, task_update: schemas.TaskUpdate, author_id: int) -> Optional[Task]:
+def update_task(db: Session, task_id: int, task_update: schemas.TaskUpdate, author_id: int, *, commit=True) -> Optional[Task]:
     task = db.query(Task).filter(Task.id == task_id, Task.author_id == author_id).first()
     if not task or task.is_locked:
         return None
@@ -198,14 +202,21 @@ def update_task(db: Session, task_id: int, task_update: schemas.TaskUpdate, auth
         task.approvals_needed = 1 if vis == TaskVisibility.PERSONAL else 3
     task.updated_at = datetime.utcnow()
     db.add(task)
-    db.commit()
-    db.refresh(task)
+    db.flush()
+    if commit:
+        db.commit()
+        db.refresh(task)
     return task
 
 
 def delete_task(db: Session, task_id: int, author_id: int) -> bool:
     task = db.query(Task).filter(Task.id == task_id, Task.author_id == author_id).first()
     if not task or task.is_locked:
+        return False
+    if db.query(Task.id).filter(Task.parent_task_id == task_id).first():
+        return False
+    if task.parent_task_id and any(task.id in (s.dependency_ids or []) for s in
+                                  db.query(Task).filter(Task.parent_task_id == task.parent_task_id)):
         return False
     db.delete(task)
     db.commit()
@@ -215,6 +226,8 @@ def delete_task(db: Session, task_id: int, author_id: int) -> bool:
 def approve_task_criteria(db: Session, task_id: int, user_id: int, agreed: bool) -> Optional[TaskApproval]:
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task or task.is_locked:
+        return None
+    if task.group_id and not is_group_member(db, task.group_id, user_id):
         return None
     # Личную задачу может одобрить только автор; публичную — любой (включая автора)
     if task.visibility == TaskVisibility.PERSONAL and task.author_id != user_id:
@@ -252,7 +265,7 @@ REVISION_FIELDS = [
     "title", "description", "criteria", "deadline", "visibility", "subject_id", "direction_id",
     "links", "task_type", "group_id", "is_team", "parent_task_id", "d", "k_hard",
     "prompt_version_ids", "task_file_path", "criteria_file_path", "description_file_path",
-    "subtasks_count",
+    "subtasks_count", "dependency_ids",
 ]
 
 
@@ -287,6 +300,7 @@ def task_snapshot(db: Session, task) -> dict:
         "group_name": group_name,
         "is_team": bool(getattr(task, "is_team", False)),
         "parent_task_id": getattr(task, "parent_task_id", None),
+        "dependency_ids": task.dependency_ids or [],
         "d": task.d,
         "k_hard": task.k_hard,
         "prompt_version_ids": dict(task.prompt_version_ids or {}) if isinstance(getattr(task, "prompt_version_ids", None), dict) else {},
@@ -300,7 +314,7 @@ def task_snapshot(db: Session, task) -> dict:
     }
 
 
-def record_task_revision(db: Session, task, editor_id: int, summary: str = None):
+def record_task_revision(db: Session, task, editor_id: int, summary: str = None, *, commit=True):
     """Записывает новую ревизию, если содержимое задачи изменилось с последней версии."""
     if not task or not task.id:
         return None
@@ -327,8 +341,10 @@ def record_task_revision(db: Session, task, editor_id: int, summary: str = None)
         summary=rev_summary, changed_fields=changed, snapshot=snap,
     )
     db.add(rev)
-    db.commit()
-    db.refresh(rev)
+    db.flush()
+    if commit:
+        db.commit()
+        db.refresh(rev)
     return rev
 
 
@@ -372,6 +388,15 @@ def backfill_task_revisions(db: Session) -> int:
 
 
 # ---------- Submissions ----------
+def completed_task_ids(db: Session, ids) -> set:
+    if not ids:
+        return set()
+    return {row[0] for row in db.query(Submission.task_id).filter(
+        Submission.task_id.in_(ids), Submission.status == SubmissionStatus.DONE,
+        Submission.final_score > 0,
+    ).distinct()}
+
+
 def create_submission(db: Session, sub: schemas.SubmissionCreate, user_id: int, allow_duplicate: bool = False) -> Submission:
     task = db.query(Task).filter(Task.id == sub.task_id).first()
     if not task:
@@ -385,7 +410,9 @@ def create_submission(db: Session, sub: schemas.SubmissionCreate, user_id: int, 
         raise ValueError("Недостаточно прав для сдачи по этой задаче")
     # У командной задачи сдаются подзадачи, а не сама родительская задача
     if db.query(Task).filter(Task.parent_task_id == task.id).first():
-        raise ValueError("Это командная задача: сдавайте её подзадачи")
+        raise ValueError("Это родительская задача: сдавайте её подзадачи")
+    if task.dependency_ids and completed_task_ids(db, task.dependency_ids) != set(task.dependency_ids):
+        raise ValueError("Сначала завершите подзадачи, от которых зависит эта работа")
     if not task.is_approved:
         raise ValueError("Задача ещё не одобрена")
     # Один пользователь не может сдавать одну задачу дважды;
@@ -405,6 +432,7 @@ def create_submission(db: Session, sub: schemas.SubmissionCreate, user_id: int, 
         status=SubmissionStatus.PENDING_SERVER,
     )
     db.add(db_sub)
+    task.is_locked = True
     db.commit()
     db.refresh(db_sub)
     return db_sub
@@ -1662,7 +1690,8 @@ def get_llm_logs(db: Session, skip: int = 0, limit: int = 100, kind: str = None,
         query = query.filter(LLMLog.user_id == user_id)
     if q:
         like = f"%{q}%"
-        query = query.filter(LLMLog.prompt.like(like) | LLMLog.response.like(like))
+        query = query.filter((LLMLog.kind != "task_creation") &
+                             (LLMLog.prompt.like(like) | LLMLog.response.like(like)))
     return query.order_by(desc(LLMLog.created_at)).offset(skip).limit(limit).all()
 
 

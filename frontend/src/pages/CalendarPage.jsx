@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import API from '../services/api'
+import { calendarEvent, calendarEventTime, compareCalendarEvents, loadGoogleEvents, overlapsCalendarDay } from '../services/calendarEvents'
 import { CalendarDays, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
 
 function startOfMonth(d) {
@@ -24,9 +25,33 @@ export default function CalendarPage() {
   const [seasonFilter, setSeasonFilter] = useState('all')
   const [cursor, setCursor] = useState(() => startOfMonth(new Date()))
   const [loading, setLoading] = useState(true)
+  const [googleEvents, setGoogleEvents] = useState([])
+  const [itmoEvents, setItmoEvents] = useState([])
+  const [googleError, setGoogleError] = useState(false)
+  const [itmoError, setItmoError] = useState(false)
+  const [sources, setSources] = useState({ lms: true, google: true, itmo: true })
 
   useEffect(() => {
     loadAll()
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    loadGoogleEvents(signal)
+      .then((events) => { if (!signal.aborted) setGoogleEvents(events) })
+      .catch(() => { if (!signal.aborted) setGoogleError(true) })
+    API.get('/itmo/schedule', { signal }).then(({ data }) => {
+      if (signal.aborted) return
+      const lessons = data.schedule?.items ?? []
+      setItmoEvents(lessons.map((lesson, id) =>
+        calendarEvent({
+          id, title: lesson.subject, start: lesson.starts_at, end: lesson.ends_at,
+          source: 'itmo', location: lesson.location,
+        })
+      ).filter(Boolean))
+    }).catch(() => { if (!signal.aborted) setItmoError(true) })
+    return () => controller.abort()
   }, [])
 
   async function loadAll() {
@@ -63,6 +88,10 @@ export default function CalendarPage() {
   }, [filteredTasks, cursor])
 
   const noDeadlineTasks = useMemo(() => filteredTasks.filter((t) => !t.deadline), [filteredTasks])
+  const externalEvents = useMemo(() => [
+    ...(sources.google ? googleEvents : []),
+    ...(sources.itmo ? itmoEvents : []),
+  ].sort(compareCalendarEvents), [sources.google, sources.itmo, googleEvents, itmoEvents])
 
   const firstWeekday = (cursor.getDay() + 6) % 7 // понедельник = 0
   const daysInMonth = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate()
@@ -86,12 +115,14 @@ export default function CalendarPage() {
     <div className="max-w-6xl mx-auto">
       <div className="mb-4 flex justify-between items-center flex-wrap gap-3">
         <h1 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
-          <CalendarDays className="w-6 h-6 text-blue-600" /> Календарь задач
+          <CalendarDays className="w-6 h-6 text-blue-600" /> Календарь задач и событий
         </h1>
-        <div className="flex items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2">
           <select
-            className="px-3 py-2 border border-gray-300 rounded-md text-sm"
+            aria-label="Сезон задач LMS"
+            className="max-w-full px-3 py-2 border border-gray-300 rounded-md text-sm"
             value={seasonFilter}
+            disabled={!sources.lms}
             onChange={(e) => setSeasonFilter(e.target.value)}
           >
             <option value="all">Все задачи</option>
@@ -113,6 +144,21 @@ export default function CalendarPage() {
       <p className="text-xs text-gray-500 mb-3">
         Размер карточки задачи в календаре соответствует её объёму (D от LLM): чем больше объём — тем крупнее карточка.
       </p>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+        <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <legend className="sr-only">Источники календаря</legend>
+          {Object.entries({ lms: 'Задачи LMS', google: 'Google Календарь', itmo: 'Расписание ИТМО' }).map(([source, label]) => (
+            <label className="inline-flex items-center gap-1.5" key={source}>
+              <input type="checkbox" checked={sources[source]}
+                onChange={(event) => setSources({ ...sources, [source]: event.target.checked })} />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        <Link to="/settings" className="text-blue-700 hover:underline">Настроить интеграции</Link>
+      </div>
+      {sources.google && googleError && <p role="alert" className="mb-2 text-sm text-red-700">Не удалось загрузить события Google Календаря.</p>}
+      {sources.itmo && itmoError && <p role="alert" className="mb-2 text-sm text-red-700">Не удалось загрузить расписание ИТМО.</p>}
 
       <div className="bg-white border border-gray-200 rounded-lg p-4 mb-6">
         <div className="grid grid-cols-7 gap-1 text-center text-xs font-semibold text-gray-500 mb-1">
@@ -122,13 +168,13 @@ export default function CalendarPage() {
           {cells.map((day, idx) => {
             if (day === null) return <div key={'empty-' + idx} className="min-h-24 bg-gray-50 rounded" />
             const date = new Date(cursor.getFullYear(), cursor.getMonth(), day)
-            const dayTasks = monthTasks.filter((t) => {
-              const td = new Date(t.deadline)
-              return td.getFullYear() === date.getFullYear() && td.getMonth() === date.getMonth() && td.getDate() === date.getDate()
-            })
+            const nextDay = new Date(cursor.getFullYear(), cursor.getMonth(), day + 1)
+            const dayTasks = sources.lms ? monthTasks.filter((t) => new Date(t.deadline).getDate() === day) : []
+            const dayEvents = externalEvents.filter((event) => overlapsCalendarDay(event, date, nextDay))
             const isToday = ymd(date) === ymd(new Date())
             return (
-              <div key={day} className={'min-h-24 border rounded p-1 ' + (isToday ? 'border-blue-400 bg-blue-50' : 'border-gray-100')}>
+              <div key={day} role="group" aria-label={date.toLocaleDateString('ru-RU')}
+                className={'min-h-24 min-w-0 border rounded p-1 ' + (isToday ? 'border-blue-400 bg-blue-50' : 'border-gray-100')}>
                 <div className={'text-xs font-bold mb-1 ' + (isToday ? 'text-blue-600' : 'text-gray-500')}>{day}</div>
                 <div className="space-y-1">
                   {dayTasks.map((t) => {
@@ -146,6 +192,19 @@ export default function CalendarPage() {
                       </button>
                     )
                   })}
+                  {dayEvents.map((event) => {
+                    const source = event.source === 'google' ? 'Google' : 'ИТМО'
+                    const time = calendarEventTime(event, date)
+                    const theme = event.source === 'google' ? 'bg-emerald-50 text-emerald-900' : 'bg-violet-50 text-violet-900'
+                    return (
+                      <div key={`${event.source}-${event.id}`}
+                        title={[event.title, time, source, event.location].filter(Boolean).join(' · ')}
+                        className={`min-w-0 rounded px-1.5 py-1 text-[11px] leading-tight ${theme}`}>
+                        <span className="block break-words font-semibold">{event.title}</span>
+                        <span className="block break-words">{source} · {time}</span>
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
             )
@@ -153,6 +212,7 @@ export default function CalendarPage() {
         </div>
       </div>
 
+      {sources.lms && <section aria-label="Задачи LMS">
       <h2 className="text-lg font-bold text-gray-800 mb-3">Задачи месяца ({monthTasks.length})</h2>
       {monthTasks.length === 0 ? (
         <p className="text-sm text-gray-500 mb-6">В этом месяце задач с дедлайном нет.</p>
@@ -188,6 +248,7 @@ export default function CalendarPage() {
           </ul>
         </div>
       )}
+      </section>}
     </div>
   )
 }

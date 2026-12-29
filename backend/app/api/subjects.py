@@ -102,6 +102,11 @@ def delete_subject_endpoint(subject_id: int, db: Session = Depends(get_db), curr
     _affected = db.query(models.Task).filter(models.Task.subject_id == subject_id).all()
     db.query(models.Task).filter(models.Task.subject_id == subject_id).update({models.Task.subject_id: None})
     db.query(models.SeasonSubject).filter(models.SeasonSubject.subject_id == subject_id).delete()
+    from app.api.knowledge import KnowledgeMaterial
+    db.query(KnowledgeMaterial).filter(KnowledgeMaterial.subject_id == subject_id).update({
+        KnowledgeMaterial.subject_id: None,
+        KnowledgeMaterial.version: KnowledgeMaterial.version + 1,
+    })
     db.delete(subject)
     db.commit()
     for _t in _affected:
